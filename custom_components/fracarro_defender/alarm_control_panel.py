@@ -51,7 +51,9 @@ class DefenderPanel(DefenderEntity, AlarmControlPanelEntity):
         return attrs
 
     def _user_id(self):
-        context = self.context
+        # HA imposta il contesto della service call su _context
+        # (async_set_context), non esiste un attributo pubblico context.
+        context = getattr(self, "_context", None)
         return context.user_id if context else None
 
     async def async_alarm_arm_away(self, code: str | None = None) -> None:
