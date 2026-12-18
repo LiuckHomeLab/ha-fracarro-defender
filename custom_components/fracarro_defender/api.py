@@ -5,6 +5,7 @@ Crypto: AES-256-CBC ZeroPadding, chiave/IV fissi dell'app.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import secrets
@@ -120,6 +121,21 @@ class PanelState:
     panel_section_seen: bool = False
     line_section_seen: bool = False
     output_section_seen: bool = False
+
+    @property
+    def panel_known(self) -> bool:
+        """Lo stato centrale è davvero noto, non solo assente dalla risposta.
+
+        Al riavvio il primo s_get_all può tornare senza la sezione
+        centrale (o con uno stato non decodificato): senza questa
+        distinzione l'assenza veniva pubblicata come "disarmato" e il
+        poll successivo, completo, generava una falsa transizione
+        disarmato -> armato (con notifica). È noto solo se la sezione
+        centrale è arrivata e dice ON/OFF, oppure elenca partizioni
+        inserite.
+        """
+        return self.panel_section_seen and (
+            self.panel_on is not None or any(p.armed for p in self.partitions))
 
     @property
     def armed(self) -> bool:
@@ -479,6 +495,23 @@ class DefenderClient:
         self._priority_idx = 0
 
     async def async_get_state(self) -> PanelState:
+        # Senza un ultimo stato noto (avvio/riavvio) una risposta priva
+        # della sezione centrale non va pubblicata: sembrerebbe
+        # "disarmato" e il poll completo successivo una falsa
+        # attivazione. Si riprova qualche volta forzando la priorità
+        # sullo stato centrale; se resta ignoto si solleva un errore,
+        # così le entità restano non disponibili invece di mentire.
+        for attempt in range(4):
+            state = await self._async_fetch_state()
+            if self._last_state is not None or state.panel_known:
+                self._last_state = state
+                return state
+            if attempt < 3:
+                self.prefer_panel_state()
+                await asyncio.sleep(1.0)
+        raise DefenderError("Stato centrale non ancora disponibile dal MOD-LAN")
+
+    async def _async_fetch_state(self) -> PanelState:
         if self._session_id is None:
             await self.connect()
         # Come l'app: auth_key casuale nuovo a ogni s_get_all.
@@ -526,7 +559,6 @@ class DefenderClient:
             # Partizioni inserite non dichiarate in s_connect: tienile.
             merged.extend(part for num, part in armed.items() if num not in {p.number for p in merged})
             state.partitions = merged
-        self._last_state = state
         return state
 
     async def async_command(self, armed: bool, partition: int | None = None) -> None:

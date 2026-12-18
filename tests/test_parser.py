@@ -74,3 +74,15 @@ assert is_authorized(opts, "u2", False, "arm")
 assert not is_authorized(opts, "u2", False, "disarm")
 assert not is_authorized(opts, "u3", True, "arm")
 assert not is_authorized({"arm_users": [], "disarm_users": []}, "u1", True, "arm")
+
+# Regressione riavvio 18/12/2026: prima risposta senza sezione centrale
+# non è "disarmato" noto; pubblicarla generava falsa notifica attivo al
+# poll completo successivo.
+xml_partial = f"""<root><LINE_STATUS><TIME>{time}</TIME>
+<LINE><NUMBER>2</NUMBER><NAME>Porta</NAME><LINE_STATUS>{enc('CLOSED')}</LINE_STATUS></LINE>
+</LINE_STATUS></root>"""
+s = parse_state(xml_partial, auth)
+assert not s.panel_section_seen and s.panel_on is None and not s.panel_known, s
+assert parse_state(xml_off, auth).panel_known
+assert parse_state(xml, auth).panel_known
+print("panel known ok")

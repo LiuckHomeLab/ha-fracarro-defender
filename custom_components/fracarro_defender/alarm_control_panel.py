@@ -28,6 +28,10 @@ class DefenderPanel(DefenderEntity, AlarmControlPanelEntity):
     @property
     def alarm_state(self):
         data = self.coordinator.data
+        if not data.panel_known:
+            # Stato centrale non ancora letto: unknown, mai un falso
+            # "disarmato" che al poll completo sembra un'attivazione.
+            return None
         if data.alarm:
             return AlarmControlPanelState.TRIGGERED
         if self._number is not None:
