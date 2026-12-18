@@ -1,4 +1,4 @@
-"""Pannello allarme sola lettura: nessun arm/disarm in v0.1.0."""
+"""Pannello allarme sola lettura: nessun arm/disarm in v0.1.1."""
 from __future__ import annotations
 from homeassistant.components.alarm_control_panel import AlarmControlPanelEntity, AlarmControlPanelEntityFeature, AlarmControlPanelState
 from homeassistant.config_entries import ConfigEntry

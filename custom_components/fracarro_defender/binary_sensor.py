@@ -9,9 +9,17 @@ from .entity import DefenderEntity
 FAULTS = {"no_mains": ("Mancanza rete", BinarySensorDeviceClass.PROBLEM), "low_battery": ("Batteria scarica", BinarySensorDeviceClass.BATTERY), "tamper": ("Tamper", BinarySensorDeviceClass.TAMPER), "fault": ("Guasto", BinarySensorDeviceClass.PROBLEM), "overload": ("Sovraccarico", BinarySensorDeviceClass.PROBLEM)}
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    entities = [LineSensor(coordinator, line.number, line.name) for line in coordinator.data.lines]
-    entities += [FaultSensor(coordinator, key, name, cls) for key, (name, cls) in FAULTS.items()]
-    async_add_entities(entities)
+    known: set[int] = set()
+    def _add_lines() -> None:
+        new = [LineSensor(coordinator, line.number, line.name)
+               for line in coordinator.data.lines if line.number not in known]
+        known.update(line.number for line in coordinator.data.lines)
+        if new:
+            async_add_entities(new)
+    _add_lines()
+    async_add_entities([FaultSensor(coordinator, key, name, cls) for key, (name, cls) in FAULTS.items()])
+    # Le linee possono comparire in un poll successivo al primo.
+    entry.async_on_unload(coordinator.async_add_listener(_add_lines))
 class LineSensor(DefenderEntity, BinarySensorEntity):
     _attr_device_class = BinarySensorDeviceClass.OPENING
     def __init__(self, coordinator, number, name):

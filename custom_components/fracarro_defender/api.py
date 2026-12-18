@@ -32,11 +32,12 @@ def _pad(data: bytes) -> bytes:
     return data if rem == 0 else data + b"\x00" * (16 - rem)
 
 
-def crypt(text: str, iv: bytes | None = None) -> str:
+def crypt(text: str | bytes, iv: bytes | None = None) -> str:
     """Functions.Crypt: AES-256-CBC ZeroPadding, output Base64."""
+    data = text if isinstance(text, bytes) else text.encode()
     cipher = Cipher(algorithms.AES(AES_KEY), modes.CBC(iv or AES_IV))
     enc = cipher.encryptor()
-    out = enc.update(_pad(text.encode())) + enc.finalize()
+    out = enc.update(_pad(data)) + enc.finalize()
     return base64.b64encode(out).decode()
 
 
@@ -48,10 +49,12 @@ def decrypt_b64(data: str, iv: bytes | None = None) -> str:
     return out.rstrip(b"\x00").decode("latin1", "replace")
 
 
-def prepare_usercode(code: str, rnd: str) -> str:
-    """Base64(Crypt(rnd) || Crypt(code, rnd))."""
-    a = base64.b64decode(crypt(rnd))
-    b = base64.b64decode(crypt(code, rnd.encode()[:16].ljust(16, b"\x00")))
+def prepare_usercode(code: str, rnd: str | bytes) -> str:
+    """Base64(Crypt(rnd) || Crypt(code, rnd)); rnd = 16 byte casuali."""
+    rnd_bytes = rnd if isinstance(rnd, bytes) else rnd.encode()
+    rnd_bytes = rnd_bytes[:16].ljust(16, b"\x00")
+    a = base64.b64decode(crypt(rnd_bytes))
+    b = base64.b64decode(crypt(code, rnd_bytes))
     return base64.b64encode(a + b).decode()
 
 
@@ -61,13 +64,23 @@ def mlweb_data() -> str:
     return crypt(json.dumps({"uid": "", "rnd": rnd}, separators=(",", ":")))
 
 
-def decode_field(data: str, auth_key: str, time: str) -> str:
-    """DecodeField: IV = auth_key XOR UTF8(time)."""
-    key = auth_key.encode()
-    t = time.encode()
-    iv = bytes(key[i % len(key)] ^ t[i % len(t)] for i in range(16)) if key and t else AES_IV
+def decode_field(data: str, auth_key: str | bytes, time: str) -> str:
+    """DecodeField app: IV = auth_key XOR UTF8(time), time troncato/zero-padded.
+
+    PrepareStatusIV XORa le 4 word dell'auth_key con quelle del time:
+    oltre la lunghezza del time l'XOR è con 0, non ciclico.
+    """
+    if not auth_key:
+        return data
+    key = auth_key if isinstance(auth_key, bytes) else auth_key.encode()
+    key = key[:16].ljust(16, b"\x00")
+    if time:
+        t = time.encode()[:16].ljust(16, b"\x00")
+        iv = bytes(k ^ x for k, x in zip(key, t))
+    else:
+        iv = key
     try:
-        return decrypt_b64(data, iv)
+        return decrypt_b64(data, iv).strip("\x00").strip()
     except Exception:  # noqa: BLE001 - campo non cifrato/ignoto
         return data
 
@@ -101,10 +114,19 @@ class PanelState:
     outputs: list[dict[str, Any]] = field(default_factory=list)
     faults: dict[str, bool] = field(default_factory=dict)
     raw_status: str = ""
+    panel_on: bool | None = None
+    alarm_condition: bool = False
+    entry_time: bool = False
+    exit_time: bool = False
+    panel_section_seen: bool = False
+    line_section_seen: bool = False
+    output_section_seen: bool = False
 
     @property
     def armed(self) -> bool:
-        return bool(self.partitions) and all(p.armed for p in self.partitions)
+        if self.partitions:
+            return all(p.armed for p in self.partitions)
+        return self.panel_on is True
 
     @property
     def partially_armed(self) -> bool:
@@ -112,7 +134,7 @@ class PanelState:
 
     @property
     def alarm(self) -> bool:
-        return any(p.alarm for p in self.partitions) or any(l.alarm for l in self.lines)
+        return self.alarm_condition or any(p.alarm for p in self.partitions) or any(l.alarm for l in self.lines)
 
 
 FAULT_KEYS = {
@@ -128,86 +150,266 @@ def _truthy(value: Any) -> bool:
     return str(value).strip().upper() in {"1", "ON", "TRUE", "YES", "ARMED", "OPEN", "ALARM"}
 
 
-def parse_state(text: str, auth_key: str = "") -> PanelState:
-    """Parse tollerante XML locale / JSON cloud di s_get_all."""
+def _child_text(el: ET.Element, tag: str) -> str:
+    child = el.find(tag)
+    return (child.text or "").strip() if child is not None and child.text else ""
+
+
+_KNOWN_STATUS = {
+    "ON", "OFF", "ARMED", "UNARMED", "OPEN", "CLOSED", "EXCLUDED",
+    "BYPASSED", "ACTIVATED", "DEACTIVATED", "ALARM CONDITION",
+    "ENTRY TIME", "EXIT TIME", "OVERLOAD CONDITION", "DISCHARGED BATTERY",
+    "LOW BATTERY", "TAMPER ALARM", "L24H ALARM", "NO MAINS",
+    "FAULT CONDITION", "FALSE KEY ALARM",
+}
+
+
+def _decoded(val: str, auth_key: str | bytes, time: str) -> str:
+    raw = val or ""
+    val = raw.strip()
+    if not val or not auth_key:
+        return val
+    # Primario: logica app (IV = auth_key XOR TIME). Varianti difensive per
+    # TIME con whitespace / sezioni con timestamp in formato diverso:
+    # si accetta solo un valore del vocabolario noto, mai testo casuale.
+    candidates = [decode_field(val, auth_key, time)]
+    if time and time != time.strip():
+        candidates.append(decode_field(val, auth_key, time.strip()))
+    if time:
+        key = auth_key if isinstance(auth_key, bytes) else auth_key.encode()
+        key = key[:16].ljust(16, b"\x00")
+        t = time.strip().encode()
+        if t:
+            cyclic = bytes(k ^ t[i % len(t)] for i, k in enumerate(key))
+            try:
+                candidates.append(decrypt_b64(val, cyclic).strip("\x00").strip())
+            except Exception:  # noqa: BLE001
+                pass
+        candidates.append(decode_field(val, auth_key, ""))
+    for decoded in candidates:
+        clean = decoded.strip("\x00").strip()
+        if clean.upper() in _KNOWN_STATUS:
+            return clean
+    decoded = candidates[0].strip("\x00").strip()
+    if decoded and all(32 <= ord(c) < 127 for c in decoded):
+        return decoded
+    return val
+
+
+def _find_section(root: ET.Element, tag: str, child_tag: str) -> ET.Element | None:
+    """Sezione omonima giusta: quella che contiene child_tag discendente.
+
+    La risposta reale può contenere un PANEL_STATUS/LINE_STATUS riassuntivo
+    prima della sezione vera; prendere il primo omonimo perde AREA/LINE e
+    il TIME per DecodeField (stato grezzo cifrato, tutto disinserito).
+    """
+    candidates = [root] if root.tag.upper() == tag else []
+    candidates += [el for el in root.iter() if el.tag.upper() == tag and el is not root]
+    for el in candidates:
+        if any(c.tag.upper() == child_tag for c in el.iter() if c is not el):
+            return el
+    return candidates[0] if candidates else None
+
+
+def _desc_text(el: ET.Element, tag: str) -> str:
+    for c in el.iter():
+        if c is not el and c.tag.upper() == tag and c.text and c.text.strip():
+            return c.text.strip()
+    return ""
+
+
+def _desc_time(el: ET.Element) -> str:
+    # TIME esatto come textContent app, senza strip preventivo.
+    for c in el.iter():
+        if c is not el and c.tag.upper() == "TIME" and c.text and c.text.strip():
+            return c.text
+    return ""
+
+
+def _apply_status_text(state: PanelState, val: str) -> None:
+    up = val.strip().upper()
+    if up in {"ON", "ARMED", "TOTAL", "TOTALE"}:
+        state.panel_on = True
+    elif up in {"OFF", "DISARMED", "UNARMED"}:
+        state.panel_on = False
+    if up == "ALARM CONDITION":
+        state.alarm_condition = True
+    elif up == "ENTRY TIME":
+        state.entry_time = True
+    elif up == "EXIT TIME":
+        state.exit_time = True
+    for key, needles in FAULT_KEYS.items():
+        if any(n in up for n in needles):
+            # "LOW BATTERY"/"DISCHARGED BATTERY" non devono accendere tamper ecc.
+            state.faults[key] = True
+    if up in {"OVERLOAD CONDITION", "OVERLOAD"}:
+        state.faults["overload"] = True
+
+
+def parse_state(text: str, auth_key: str | bytes = "") -> PanelState:
+    """Parse XML locale reale / JSON cloud di s_get_all.
+
+    Formato locale (da app iDefender):
+      PANEL_STATUS > TIME, AREA > PANEL_STATUS(cifrato ON/OFF),
+        STATUS(cifrato, ripetuto), PARTITION > NUMBER
+        (la sola presenza di PARTITION = partizione inserita)
+      LINE_STATUS > TIME, LINE > NUMBER, NAME, LINE_STATUS(cifrato)
+      OUTPUT_STATUS > TIME, OUTPUT > NUMBER, STATUS(cifrato)
+    Ogni sezione usa il proprio TIME per DecodeField.
+    """
     state = PanelState()
     text = text.strip()
-    if text.startswith("{"):
+    if text.startswith("{") or text.startswith("["):
         data = json.loads(text)
         _parse_json(data, state)
         return state
     root = ET.fromstring(text)
-    time_el = root.find(".//TIME")
-    time = time_el.text if time_el is not None and time_el.text else ""
+
+    # Metadati eventuali.
     for el in root.iter():
         tag = el.tag.upper()
         val = (el.text or "").strip()
-        if auth_key and val and len(val) >= 24:
-            decoded = decode_field(val, auth_key, time)
-            if decoded and all(32 <= ord(c) < 127 for c in decoded):
-                val = decoded
-        if tag in {"PANEL_TYPE", "O_PANEL_TYPE"}:
+        if tag in {"PANEL_TYPE", "O_PANEL_TYPE"} and val:
             state.panel_type = val
-        elif tag in {"PANEL_VERSION", "O_PANEL_VERSION"}:
+        elif tag in {"PANEL_VERSION", "O_PANEL_VERSION"} and val:
             state.panel_version = val
-        elif tag in {"MOD_LAN_VERSION", "MLAN_VERSION"}:
+        elif tag in {"MOD_LAN_VERSION", "MLAN_VERSION"} and val:
             state.modlan_version = val
-        elif tag in {"PANEL_STATUS", "O_STATO_CENTRALE", "STATUS"}:
-            state.raw_status = val
-            _apply_status_text(state, val)
-    # Partizioni/linee da elementi ripetuti con attributi o figli.
-    for el in root.iter():
-        tag = el.tag.upper()
-        if tag in {"PARTITION", "PART", "AREA"}:
-            num = int(el.get("NUMBER") or el.get("ID") or len(state.partitions) + 1)
-            name = el.get("name") or el.get("NAME") or f"Partizione {num}"
-            st = (el.get("STATUS") or el.text or "").upper()
-            state.partitions.append(Partition(num, name, "ARM" in st and "UNARM" not in st, "ALARM" in st))
-        elif tag in {"LINE", "INPUT", "ZONE"}:
-            num = int(el.get("NUMBER") or el.get("ID") or len(state.lines) + 1)
-            name = el.get("NAME") or el.get("name") or f"Linea {num}"
-            st = (el.get("LINE_STATUS") or el.get("STATUS") or el.text or "").upper()
-            state.lines.append(Line(num, name, "OPEN" in st, "EXCLUDED" in st,
-                                    "ARMED" in st and "UNARMED" not in st,
-                                    "BYPASS" in st, "ALARM" in st))
+
+    panel_section = _find_section(root, "PANEL_STATUS", "AREA")
+    if panel_section is not None:
+        state.panel_section_seen = True
+        time = _desc_time(panel_section)
+        area = next((c for c in panel_section.iter()
+                     if c is not panel_section and c.tag.upper() == "AREA"), None)
+        if area is not None:
+            status_el = next((c for c in area.iter()
+                              if c is not area and c.tag.upper() == "PANEL_STATUS"), None)
+            if status_el is not None and status_el.text:
+                state.raw_status = _decoded(status_el.text, auth_key, time)
+                _apply_status_text(state, state.raw_status)
+            for status_el in area.iter():
+                if status_el.tag.upper() == "STATUS" and status_el.text:
+                    _apply_status_text(state, _decoded(status_el.text, auth_key, time))
+            seen_parts: set[int] = set()
+            for part_el in area.iter():
+                if part_el.tag.upper() != "PARTITION":
+                    continue
+                num_text = _child_text(part_el, "NUMBER") or _desc_text(part_el, "NUMBER") or part_el.get("NUMBER") or part_el.get("ID")
+                if not num_text:
+                    continue
+                num = int(num_text)
+                if num in seen_parts:
+                    continue
+                seen_parts.add(num)
+                name = part_el.get("name") or part_el.get("NAME") or _child_text(part_el, "NAME") or f"Partizione {num}"
+                # Presenza nella lista = inserita (logica app).
+                state.partitions.append(Partition(num, name, armed=True))
+        elif panel_section.text and panel_section.text.strip():
+            # Fallback formato piatto.
+            state.raw_status = _decoded(panel_section.text, auth_key, time)
+            _apply_status_text(state, state.raw_status)
+
+    line_section = _find_section(root, "LINE_STATUS", "LINE")
+    if line_section is not None:
+        state.line_section_seen = True
+        time = _desc_time(line_section)
+        seen_lines: set[int] = set()
+        for line_el in [c for c in line_section.iter() if c.tag.upper() == "LINE"]:
+            num_text = _child_text(line_el, "NUMBER") or line_el.get("NUMBER") or line_el.get("ID")
+            if not num_text:
+                continue
+            num = int(num_text)
+            if num in seen_lines:
+                continue
+            seen_lines.add(num)
+            name = _child_text(line_el, "NAME") or line_el.get("NAME") or line_el.get("name") or f"Linea {num}"
+            statuses = [
+                _decoded(child.text or "", auth_key, time).upper()
+                for child in line_el.iter()
+                if child.tag.upper() in {"LINE_STATUS", "STATUS"} and child.text
+            ]
+            if not statuses and (line_el.get("LINE_STATUS") or line_el.get("STATUS")):
+                statuses = [(line_el.get("LINE_STATUS") or line_el.get("STATUS") or "").upper()]
+            joined = " | ".join(statuses)
+            state.lines.append(Line(
+                num, name,
+                open="OPEN" in joined,
+                excluded="EXCLUDED" in joined or "BYPASS" in joined,
+                armed="ARMED" in joined and "UNARMED" not in joined,
+                bypassed="BYPASS" in joined,
+                alarm="ALARM" in joined,
+            ))
+
+    output_section = _find_section(root, "OUTPUT_STATUS", "OUTPUT")
+    if output_section is not None:
+        state.output_section_seen = True
+        time = _desc_time(output_section)
+        for out_el in [c for c in output_section.iter() if c.tag.upper() == "OUTPUT"]:
+            num_text = _child_text(out_el, "NUMBER") or out_el.get("NUMBER")
+            status_el = next((c for c in out_el.iter()
+                              if c is not out_el and c.tag.upper() == "STATUS"), None)
+            status = _decoded(status_el.text or "", auth_key, time).upper() if status_el is not None else ""
+            state.outputs.append({"number": int(num_text) if num_text else None, "status": status})
+
+    # Fallback vecchio formato a attributi (test/sintetico), solo se vuoto.
+    if not state.partitions and not state.lines:
+        for el in root.iter():
+            tag = el.tag.upper()
+            if tag in {"PARTITION", "PART", "AREA"} and (el.get("STATUS") or el.get("NUMBER")):
+                num = int(el.get("NUMBER") or el.get("ID") or len(state.partitions) + 1)
+                name = el.get("name") or el.get("NAME") or f"Partizione {num}"
+                st = (el.get("STATUS") or el.text or "").upper()
+                state.partitions.append(Partition(num, name, "ARM" in st and "UNARM" not in st, "ALARM" in st))
+            elif tag in {"LINE", "INPUT", "ZONE"} and (el.get("LINE_STATUS") or el.get("STATUS") or el.get("NUMBER")):
+                num = int(el.get("NUMBER") or el.get("ID") or len(state.lines) + 1)
+                name = el.get("NAME") or el.get("name") or f"Linea {num}"
+                st = (el.get("LINE_STATUS") or el.get("STATUS") or el.text or "").upper()
+                state.lines.append(Line(num, name, "OPEN" in st, "EXCLUDED" in st,
+                                        "ARMED" in st and "UNARMED" not in st,
+                                        "BYPASS" in st, "ALARM" in st))
     return state
 
 
-def _apply_status_text(state: PanelState, val: str) -> None:
-    up = val.upper()
-    for key, needles in FAULT_KEYS.items():
-        if any(n in up for n in needles):
-            state.faults[key] = True
-
-
-def _parse_json(data: dict[str, Any], state: PanelState) -> None:
+def _parse_json(data: Any, state: PanelState) -> None:
     def walk(obj: Any) -> None:
         if isinstance(obj, dict):
             keys = {k.upper(): v for k, v in obj.items()}
-            if "PARTITION" in keys and isinstance(keys["PARTITION"], list):
-                for p in keys["PARTITION"]:
-                    if isinstance(p, dict):
-                        num = int(p.get("NUMBER", len(state.partitions) + 1))
-                        st = str(p.get("STATUS", "")).upper()
+            if "PANEL_STATUS" in keys and isinstance(keys["PANEL_STATUS"], str):
+                state.raw_status = keys["PANEL_STATUS"]
+                _apply_status_text(state, state.raw_status)
+            if isinstance(keys.get("STATUS"), list):
+                for item in keys["STATUS"]:
+                    if isinstance(item, str):
+                        _apply_status_text(state, item)
+            if "PANEL_STATUS" in keys or isinstance(keys.get("PARTITION"), list):
+                state.panel_section_seen = True
+            if isinstance(keys.get("PARTITION"), list):
+                for part in keys["PARTITION"]:
+                    if isinstance(part, dict) and part.get("NUMBER") is not None:
+                        num = int(part["NUMBER"])
+                        # Come XML: presenza in lista = inserita, salvo stato esplicito contrario.
+                        st = str(part.get("STATUS", "")).upper()
+                        armed = not ("UNARM" in st or st in {"OFF", "DISARMED"})
+                        if "ARMED" in part:
+                            armed = _truthy(part.get("ARMED"))
                         state.partitions.append(Partition(
-                            num, str(p.get("NAME", f"Partizione {num}")),
-                            _truthy(p.get("ARMED")) or ("ARM" in st and "UNARM" not in st),
-                            "ALARM" in st))
-            if "LINE" in keys and isinstance(keys["LINE"], list):
+                            num, str(part.get("NAME", f"Partizione {num}")), armed, "ALARM" in st))
+            if isinstance(keys.get("LINE"), list):
+                state.line_section_seen = True
                 for ln in keys["LINE"]:
-                    if isinstance(ln, dict):
-                        num = int(ln.get("NUMBER", len(state.lines) + 1))
-                        st = str(ln.get("LINE_STATUS", ln.get("STATUS", ""))).upper()
+                    if isinstance(ln, dict) and ln.get("NUMBER") is not None:
+                        num = int(ln["NUMBER"])
+                        raw = ln.get("LINE_STATUS", ln.get("STATUS", ""))
+                        st = " | ".join(raw) if isinstance(raw, list) else str(raw)
+                        st = st.upper()
                         state.lines.append(Line(
                             num, str(ln.get("NAME", f"Linea {num}")),
-                            "OPEN" in st, "EXCLUDED" in st,
+                            "OPEN" in st, "EXCLUDED" in st or "BYPASS" in st,
                             "ARMED" in st and "UNARMED" not in st,
                             "BYPASS" in st, "ALARM" in st))
-            for k, v in obj.items():
-                if k.upper() in {"PANEL_STATUS", "O_STATO_CENTRALE"}:
-                    state.raw_status = str(v)
-                    _apply_status_text(state, str(v))
-                walk(v)
+            for value in obj.values():
+                walk(value)
         elif isinstance(obj, list):
             for item in obj:
                 walk(item)
@@ -222,8 +424,10 @@ class DefenderClient:
         self._base = f"http://{host}:{port}/mlweb.php"
         self._code = code
         self._session_id: str | None = None
-        self._auth_key: str = ""
+        self._auth_key: bytes = b""
         self.info: dict[str, str] = {}
+        self._last_state: PanelState | None = None
+        self._priority_idx = 0
 
     async def _get(self, api: str, params: dict[str, str]) -> str:
         params = {**params, "mlweb_data": mlweb_data()}
@@ -238,7 +442,7 @@ class DefenderClient:
             raise DefenderError(str(err)) from err
 
     async def connect(self) -> dict[str, str]:
-        rnd = secrets.token_hex(8)  # 16 caratteri
+        rnd = secrets.token_bytes(16)
         text = await self._get("s_connect", {"code": prepare_usercode(self._code, rnd)})
         root = ET.fromstring(text)
         values = {el.tag.upper(): (el.text or "").strip() for el in root.iter() if el.text}
@@ -247,17 +451,20 @@ class DefenderClient:
         raw_session = values.get("SESSION_ID", "")
         self._auth_key = rnd
         try:
-            self._session_id = decrypt_b64(raw_session, rnd.encode()[:16]) if raw_session else ""
+            self._session_id = decrypt_b64(raw_session, rnd) if raw_session else ""
         except Exception:  # noqa: BLE001
             self._session_id = raw_session
         self.info = values
-        # Partizioni dichiarate in s_connect (PART_ARM/PART_UNARM).
+        # Partizioni dichiarate in s_connect: solo PART_ARM (PART_UNARM è
+        # la stessa lista con permesso di disinserimento, non duplicare).
         parts = []
-        for el in root.iter():
-            if el.tag.upper() in {"PART_ARM", "PART_UNARM"}:
-                for child in el:
-                    if child.tag.upper() == "PART_ID":
-                        parts.append(child.get("name") or (child.text or "").strip())
+        part_arm = root.find(".//PART_ARM")
+        if part_arm is not None:
+            for child in part_arm.iter():
+                if child.tag.upper() == "PART_ID" and (child.text or "").strip():
+                    num = (child.text or "").strip()
+                    name = child.get("name") or f"Partizione {num}"
+                    parts.append(f"{num}:{name}")
         if parts:
             self.info["_partitions"] = "|".join(parts)
         return values
@@ -265,17 +472,52 @@ class DefenderClient:
     async def async_get_state(self) -> PanelState:
         if self._session_id is None:
             await self.connect()
+        # Come l'app: auth_key casuale nuovo a ogni s_get_all.
+        auth_key = secrets.token_bytes(16)
+        self._auth_key = auth_key
+        # Come l'app: priorità a rotazione per sezione (stato/linee/uscite);
+        # "all" non è un valore usato dall'app e può non aggiornare le linee.
+        priorities = ("O_STATO_CENTRALE", "O_COM_LIN_ALL", "O_COM_USC_ALL", "")
+        priority = priorities[self._priority_idx % len(priorities)]
+        self._priority_idx += 1
         text = await self._get("s_get_all", {
-            "session_id": crypt(self._session_id or "", self._auth_key.encode()[:16].ljust(16, b"\x00")),
-            "auth_code": crypt(self._auth_key),
-            "getall_pty": "all",
+            "session_id": crypt(self._session_id or "", auth_key),
+            "auth_code": crypt(auth_key),
+            "getall_pty": priority,
         })
-        state = parse_state(text, self._auth_key)
+        state = parse_state(text, auth_key)
+        # Poll parziali: una sezione assente conserva l'ultimo valore noto.
+        if self._last_state is not None:
+            if not state.panel_section_seen:
+                state.partitions = self._last_state.partitions
+                state.raw_status = self._last_state.raw_status
+                state.panel_on = self._last_state.panel_on
+                state.alarm_condition = self._last_state.alarm_condition
+                state.entry_time = self._last_state.entry_time
+                state.exit_time = self._last_state.exit_time
+                state.faults = self._last_state.faults
+            if not state.line_section_seen:
+                state.lines = self._last_state.lines
+            if not state.output_section_seen:
+                state.outputs = self._last_state.outputs
         state.panel_type = state.panel_type or self.info.get("PANEL_TYPE", "")
         state.panel_version = state.panel_version or self.info.get("PANEL_VERSION", "")
         state.modlan_version = state.modlan_version or self.info.get("MOD_LAN_VERSION", "")
-        if not state.partitions and self.info.get("_partitions"):
-            state.partitions = [Partition(i + 1, n) for i, n in enumerate(self.info["_partitions"].split("|"))]
+        if self.info.get("_partitions"):
+            # s_get_all elenca solo le partizioni inserite: completa con le
+            # note da s_connect marcando le assenti come disinserite.
+            armed = {part.number: part for part in state.partitions}
+            merged = []
+            for item in self.info["_partitions"].split("|"):
+                num_text, _, name = item.partition(":")
+                num = int(num_text)
+                part = armed.get(num)
+                merged.append(Partition(num, name or f"Partizione {num}", armed=part is not None,
+                                        alarm=part.alarm if part else False))
+            # Partizioni inserite non dichiarate in s_connect: tienile.
+            merged.extend(part for num, part in armed.items() if num not in {p.number for p in merged})
+            state.partitions = merged
+        self._last_state = state
         return state
 
     async def async_test(self) -> dict[str, str]:
