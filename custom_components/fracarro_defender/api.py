@@ -1,8 +1,7 @@
-"""Client locale MOD-LAN (protocollo iDefender, sola lettura).
+"""Client locale MOD-LAN (protocollo iDefender).
 
 Trasporto: GET http://<host>:50080/mlweb.php/<api>
 Crypto: AES-256-CBC ZeroPadding, chiave/IV fissi dell'app.
-Nessun comando di inserimento/disinserimento in questa versione.
 """
 from __future__ import annotations
 
@@ -417,7 +416,7 @@ def _parse_json(data: Any, state: PanelState) -> None:
 
 
 class DefenderClient:
-    """Sessione locale read-only: s_connect + s_get_all."""
+    """Sessione locale: s_connect + s_get_all + s_command_part."""
 
     def __init__(self, session: aiohttp.ClientSession, host: str, port: int, code: str) -> None:
         self._session = session
@@ -519,6 +518,27 @@ class DefenderClient:
             state.partitions = merged
         self._last_state = state
         return state
+
+    async def async_command(self, armed: bool, partition: int | None = None) -> None:
+        """s_command_part come l'app: code/session/set[/part] cifrati con rnd."""
+        if self._session_id is None:
+            await self.connect()
+        rnd = secrets.token_bytes(16)
+        params = {
+            "code": prepare_usercode(self._code, rnd),
+            "session_id": crypt(self._session_id or "", rnd),
+            "set": crypt("ON" if armed else "OFF", rnd),
+        }
+        if partition is not None:
+            params["part"] = crypt(str(partition), rnd)
+        text = await self._get("s_command_part", params)
+        try:
+            root = ET.fromstring(text)
+            values = {el.tag.upper(): (el.text or "").strip() for el in root.iter() if el.text}
+        except ET.ParseError:
+            values = {}
+        if values.get("ST_CODE", "0") not in {"0", ""}:
+            raise DefenderAuthError(f"ST_CODE={values.get('ST_CODE')}")
 
     async def async_test(self) -> dict[str, str]:
         """Valida host+codice con s_connect (sola lettura)."""

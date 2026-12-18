@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Fracarro Defender",
-        "description": "IP locale del MOD-LAN e codice utente allarme. Sola lettura: nessun inserimento/disinserimento.",
+        "description": "IP locale del MOD-LAN e codice utente allarme. Lo stesso codice verra richiesto per armare/disarmare.",
         "data": {
           "host": "Indirizzo IP MOD-LAN",
           "port": "Porta",
@@ -17,6 +17,18 @@
     },
     "abort": {
       "already_configured": "Gia configurato"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Utenti autorizzati ai comandi allarme",
+        "description": "Scegli chi puo armare e chi puo disarmare. Nessuno selezionato = nessuno comanda; la card allarme Jarvis resta nascosta ai non autorizzati.",
+        "data": {
+          "arm_users": "Puo armare",
+          "disarm_users": "Puo disarmare"
+        }
+      }
     }
   }
 }

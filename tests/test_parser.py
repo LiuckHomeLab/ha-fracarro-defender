@@ -5,6 +5,7 @@ pkg=types.ModuleType("fracarro_defender")
 pkg.__path__=[str(pathlib.Path(__file__).parents[1]/"custom_components/fracarro_defender")]
 sys.modules["fracarro_defender"]=pkg
 from fracarro_defender.api import crypt, parse_state
+from fracarro_defender.const import is_authorized
 
 # Formato XML locale reale (app iDefender): campi cifrati con
 # IV = auth_key XOR TIME (zero-padded), PARTITION presente = inserita.
@@ -63,3 +64,13 @@ assert s.raw_status == "ON" and s.panel_on is True, s
 assert [p.number for p in s.partitions] == [1, 2] and s.armed, s
 assert s.lines[0].number == 5 and s.lines[0].open and s.lines[0].armed, s
 print("regression ok")
+
+# Permessi comandi: default amministratori, poi liste esplicite separate.
+assert is_authorized({}, "u1", True, "arm")
+assert not is_authorized({}, "u2", False, "arm")
+assert not is_authorized({}, None, True, "disarm")
+opts = {"arm_users": ["u1", "u2"], "disarm_users": ["u1"]}
+assert is_authorized(opts, "u2", False, "arm")
+assert not is_authorized(opts, "u2", False, "disarm")
+assert not is_authorized(opts, "u3", True, "arm")
+assert not is_authorized({"arm_users": [], "disarm_users": []}, "u1", True, "arm")
