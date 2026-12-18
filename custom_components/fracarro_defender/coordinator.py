@@ -1,5 +1,6 @@
 """Coordinator polling locale."""
 from __future__ import annotations
+import asyncio
 from datetime import timedelta
 import hmac
 import logging
@@ -54,4 +55,42 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
             await self.client.async_command(armed, partition)
         except DefenderError as err:
             raise HomeAssistantError(f"Comando allarme fallito: {err}") from err
-        await self.async_request_refresh()
+        await self._async_refresh_after_command(armed, partition)
+
+    def _command_reflected(self, armed: bool, partition: int | None) -> bool:
+        """Lo stato letto dalla centrale rispecchia già il comando?"""
+        data = self.data
+        if data is None or not data.partitions:
+            return False
+        if partition is not None:
+            part = next((p for p in data.partitions if p.number == partition), None)
+            return part is not None and part.armed is armed
+        if armed:
+            return data.armed
+        return not any(p.armed for p in data.partitions)
+
+    async def _async_refresh_after_command(self, armed: bool,
+                                           partition: int | None) -> None:
+        """Aggiorna subito dopo il comando, senza attendere il poll.
+
+        async_request_refresh passa dal debouncer del coordinator
+        (cooldown di 10 s): dopo un disarmo la card restava sullo stato
+        vecchio fino al poll successivo. Qui si usa async_refresh, che
+        è immediato, forzando la priorità sullo stato centrale e
+        riprovando a breve finché la centrale non rispecchia il comando
+        (il MOD-LAN può impiegare un istante ad applicarlo). Se dopo i
+        tentativi lo stato non è ancora allineato, resta il poll
+        periodico a chiudere il cerchio: il comando è già stato
+        accettato dalla centrale, non va segnalato come fallito.
+        """
+        for delay in (0.0, 0.6, 1.2, 2.0):
+            if delay:
+                await asyncio.sleep(delay)
+            self.client.prefer_panel_state()
+            await self.async_refresh()
+            if self.last_update_success and self._command_reflected(armed, partition):
+                return
+        _LOGGER.debug(
+            "Stato allarme non ancora allineato al comando (armed=%s, "
+            "partition=%s) dopo i refresh immediati; attendo il poll",
+            armed, partition)

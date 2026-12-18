@@ -468,6 +468,16 @@ class DefenderClient:
             self.info["_partitions"] = "|".join(parts)
         return values
 
+    def prefer_panel_state(self) -> None:
+        """Il prossimo s_get_all chiede con priorità lo stato centrale.
+
+        Dopo un comando arma/disarma la sezione che conta è
+        O_STATO_CENTRALE: senza questo, la rotazione delle priorità
+        potrebbe servire prima linee/uscite e ritardare l'aggiornamento
+        visibile in Home Assistant di diversi poll.
+        """
+        self._priority_idx = 0
+
     async def async_get_state(self) -> PanelState:
         if self._session_id is None:
             await self.connect()
