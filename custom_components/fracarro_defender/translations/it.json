@@ -1,0 +1,22 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Fracarro Defender",
+        "description": "IP locale del MOD-LAN e codice utente allarme. Sola lettura: nessun inserimento/disinserimento.",
+        "data": {
+          "host": "Indirizzo IP MOD-LAN",
+          "port": "Porta",
+          "code": "Codice utente"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossibile collegarsi al MOD-LAN",
+      "invalid_auth": "Codice utente rifiutato"
+    },
+    "abort": {
+      "already_configured": "Gia configurato"
+    }
+  }
+}
