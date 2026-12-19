@@ -22,8 +22,8 @@
   "options": {
     "step": {
       "init": {
-        "title": "Permessi comandi e notifiche critiche",
-        "description": "Scegli chi puo armare e chi puo disarmare (nessuno selezionato = nessuno comanda; la card allarme Jarvis resta nascosta ai non autorizzati). Servizio notify per le notifiche critiche (es. notify.famiglia): vuoto = nessuna notifica. Le notifiche partono solo su transizioni reali, mai allo startup.",
+        "title": "Permessi comandi, notifiche critiche ed eventi",
+        "description": "Scegli chi puo armare, disarmare ed escludere/includere linee (nessuno selezionato = nessuno comanda; ogni comando richiede anche il codice allarme). Servizio notify per le notifiche critiche: vuoto = nessuna notifica. Eventi: numero massimo conservato e giorni di conservazione degli eventi osservati (0 = nessuna scadenza).",
         "data": {
           "arm_users": "Puo armare",
           "disarm_users": "Puo disarmare",
@@ -33,7 +33,72 @@
           "notify_low_battery": "Notifica: batteria scarica",
           "notify_no_mains": "Notifica: mancanza rete",
           "notify_fault": "Notifica: guasto",
-          "notify_overload": "Notifica: sovraccarico"
+          "notify_overload": "Notifica: sovraccarico",
+          "exclude_users": "Puo escludere/includere linee",
+          "events_max": "Eventi: numero massimo",
+          "events_retention_days": "Eventi: conservazione (giorni, 0 = illimitata)"
+        }
+      }
+    }
+  },
+  "services": {
+    "arm_partition": {
+      "name": "Inserisci partizione",
+      "description": "Inserisce una singola partizione (parziale). Richiede codice allarme e permesso arm lato server.",
+      "fields": {
+        "partition": {
+          "name": "Partizione"
+        },
+        "code": {
+          "name": "Codice allarme"
+        },
+        "entry_id": {
+          "name": "Entry ID (solo con piu centrali)"
+        }
+      }
+    },
+    "disarm_partition": {
+      "name": "Disinserisci partizione",
+      "description": "Disinserisce una singola partizione. Richiede codice allarme e permesso disarm lato server.",
+      "fields": {
+        "partition": {
+          "name": "Partizione"
+        },
+        "code": {
+          "name": "Codice allarme"
+        },
+        "entry_id": {
+          "name": "Entry ID (solo con piu centrali)"
+        }
+      }
+    },
+    "exclude_line": {
+      "name": "Escludi linea",
+      "description": "Esclude (bypass) una linea. Richiede codice allarme e permesso esclusione lato server.",
+      "fields": {
+        "line": {
+          "name": "Linea"
+        },
+        "code": {
+          "name": "Codice allarme"
+        },
+        "entry_id": {
+          "name": "Entry ID (solo con piu centrali)"
+        }
+      }
+    },
+    "include_line": {
+      "name": "Includi linea",
+      "description": "Reinclude una linea esclusa. Richiede codice allarme e permesso esclusione lato server.",
+      "fields": {
+        "line": {
+          "name": "Linea"
+        },
+        "code": {
+          "name": "Codice allarme"
+        },
+        "entry_id": {
+          "name": "Entry ID (solo con piu centrali)"
         }
       }
     }

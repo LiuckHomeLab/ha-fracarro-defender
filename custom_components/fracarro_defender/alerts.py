@@ -12,9 +12,9 @@ fuori da HA. Regole:
 - Le notifiche critiche partono solo su off -> on (scattato, tamper,
   batteria scarica, mancanza rete, guasto, sovraccarico).
 
-Gli eventi sono quelli osservati da Home Assistant mentre gira: la
-memoria eventi della centrale (s_mem_ev nell'app iDefender) non è
-usata perché il formato della risposta non è verificato sul campo.
+Questi sono gli eventi osservati da Home Assistant (persistiti nello
+Store locale dal coordinator); la memoria eventi della centrale
+(s_mem_ev) e letta a parte, vedi events.py.
 """
 from __future__ import annotations
 

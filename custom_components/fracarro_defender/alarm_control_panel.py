@@ -61,9 +61,35 @@ class DefenderPanel(DefenderEntity, AlarmControlPanelEntity):
             attrs["partition"] = ({"number": part.number, "name": part.name,
                                    "armed": part.armed, "alarm": part.alarm}
                                   if part else None)
+            # Parziale esplicito: questa entita comanda solo la sua
+            # partizione (arm_away/disarm con codice, permessi server).
+            attrs["partial"] = True
+            attrs["arm_service"] = "fracarro_defender.arm_partition"
+            attrs["disarm_service"] = "fracarro_defender.disarm_partition"
             return attrs
         attrs["integration_version"] = VERSION
         attrs["panel_known"] = data.panel_known
+        # Parziale/totale in chiaro per card e automazioni: lo stato
+        # armed_home del pannello totale significa "alcune partizioni
+        # inserite", il dettaglio e in partitions/partitions_armed.
+        armed_count = sum(1 for p in data.partitions if p.armed)
+        attrs["partially_armed"] = bool(data.partially_armed)
+        attrs["partitions_armed"] = armed_count
+        attrs["partitions_total"] = len(data.partitions)
+        if not data.panel_known:
+            attrs["arm_mode"] = "unknown"
+        elif data.alarm:
+            attrs["arm_mode"] = "triggered"
+        elif data.partitions and armed_count == len(data.partitions):
+            attrs["arm_mode"] = "total"
+        elif armed_count:
+            attrs["arm_mode"] = "partial"
+        else:
+            attrs["arm_mode"] = "disarmed"
+        attrs["line_exclusion_services"] = {
+            "exclude": "fracarro_defender.exclude_line",
+            "include": "fracarro_defender.include_line",
+        }
         attrs["entry_time"] = data.entry_time
         attrs["exit_time"] = data.exit_time
         attrs["partitions"] = [

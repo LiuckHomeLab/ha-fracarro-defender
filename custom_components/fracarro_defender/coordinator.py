@@ -1,54 +1,164 @@
 """Coordinator polling locale."""
 from __future__ import annotations
+
 import asyncio
 from datetime import timedelta
 import hmac
 import logging
 import time
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
+
 from .alerts import TransitionTracker, build_notification
 from .api import DefenderClient, DefenderError, PanelState
-from .const import (CONF_ARM_USERS, CONF_CODE, CONF_DISARM_USERS, CONF_HOST,
-                    CONF_NOTIFY_SERVICE, CONF_PORT, DEFAULT_PORT, DOMAIN,
-                    is_authorized, normalize_notify_service, notify_toggle_key)
+from .const import (
+    CONF_ARM_USERS, CONF_CODE, CONF_DISARM_USERS, CONF_EXCLUDE_USERS,
+    CONF_HOST, CONF_NOTIFY_SERVICE, CONF_PORT, DEFAULT_PORT, DOMAIN,
+    events_settings, is_authorized, normalize_notify_service,
+    notify_toggle_key,
+)
+from .events import prune_events, sanitize_events
+
 _LOGGER = logging.getLogger(__name__)
-MAX_EVENTS = 50
+# Ogni quanto rileggere la memoria eventi centrale (sola lettura).
+PANEL_EVENTS_INTERVAL = 300.0
+STORE_VERSION = 1
+
+
 class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
-        super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=timedelta(seconds=5))
+        super().__init__(hass, _LOGGER, name=DOMAIN,
+                         update_interval=timedelta(seconds=5))
         self.entry = entry
         self._failed = 0
         self._locked_until = 0.0
         self._tracker = TransitionTracker()
-        # Eventi osservati da HA (cronologici, max MAX_EVENTS). Non
-        # persistono al riavvio: la memoria eventi centrale (s_mem_ev)
-        # non è usata, formato risposta non verificato sul campo.
+        # Eventi osservati da HA (cronologici), persistiti nello Store
+        # locale: sopravvivono al riavvio, cap/retention da opzioni.
         self.events: list[dict] = []
-        self.client = DefenderClient(async_get_clientsession(hass), entry.data[CONF_HOST], entry.data.get(CONF_PORT, DEFAULT_PORT), entry.data[CONF_CODE])
+        # Eventi memoria centrale s_mem_ev (piu recente prima). Vuoti
+        # finche la prima lettura non riesce: in quel caso il sensore
+        # mostra gli osservati e dichiara la sorgente.
+        self.panel_events: list[dict] = []
+        self.panel_events_error: str | None = None
+        self.panel_events_fetched_at: str | None = None
+        self._panel_events_due = 0.0
+        self._panel_events_task: asyncio.Task | None = None
+        self._store = Store(hass, STORE_VERSION,
+                            f"{DOMAIN}.{entry.entry_id}.events")
+        self.client = DefenderClient(
+            async_get_clientsession(hass), entry.data[CONF_HOST],
+            entry.data.get(CONF_PORT, DEFAULT_PORT), entry.data[CONF_CODE])
+
+    @property
+    def events_max(self) -> int:
+        return events_settings(self.entry.options)[0]
+
+    @property
+    def events_retention_days(self) -> int:
+        return events_settings(self.entry.options)[1]
+
+    async def async_load_events(self) -> None:
+        """Carica gli eventi osservati persistiti (prima del primo poll)."""
+        try:
+            stored = await self._store.async_load()
+        except Exception:  # noqa: BLE001 - Store corrotto: si riparte vuoti
+            _LOGGER.warning("Eventi allarme persistiti non leggibili, "
+                            "riparto da lista vuota")
+            stored = None
+        events = sanitize_events((stored or {}).get("events"))
+        self.events = prune_events(events, self.events_max,
+                                   self.events_retention_days, dt_util.now())
+
+    def _schedule_store_save(self) -> None:
+        self._store.async_delay_save(
+            lambda: {"events": list(self.events)}, 10)
+
     async def _async_update_data(self) -> PanelState:
         try:
             state = await self.client.async_get_state()
         except DefenderError as err:
             raise UpdateFailed(str(err)) from err
         self._process_transitions(state)
+        self._maybe_fetch_panel_events()
         return state
+
+    # --- memoria eventi centrale -------------------------------------
+
+    def _maybe_fetch_panel_events(self, force: bool = False) -> None:
+        if self._panel_events_task and not self._panel_events_task.done():
+            return
+        if not force and time.monotonic() < self._panel_events_due:
+            return
+        self._panel_events_due = time.monotonic() + PANEL_EVENTS_INTERVAL
+        self._panel_events_task = self.hass.async_create_task(
+            self._async_fetch_panel_events())
+
+    async def _async_fetch_panel_events(self) -> None:
+        """Lettura s_mem_ev in background: mai bloccante per il poll.
+
+        Se fallisce (firmware senza supporto, formato diverso) restano
+        gli eventi osservati persistiti e l'errore e dichiarato negli
+        attributi del sensore, senza falsi eventi.
+        """
+        try:
+            events = await self.client.async_get_memory_events()
+        except DefenderError as err:
+            if self.panel_events_error is None:
+                _LOGGER.warning(
+                    "Memoria eventi centrale non letta (%s): uso gli "
+                    "eventi osservati da Home Assistant", err)
+            self.panel_events_error = str(err)
+            return
+        for event in events:
+            event["timestamp"] = self._localize(event.get("timestamp"))
+        self.panel_events = events[: self.events_max]
+        self.panel_events_error = None
+        self.panel_events_fetched_at = dt_util.now().isoformat(
+            timespec="seconds")
+        self.async_update_listeners()
+
+    @staticmethod
+    def _localize(timestamp):
+        """Timestamp centrale naive -> fuso HA; None resta None."""
+        if not timestamp:
+            return None
+        parsed = dt_util.parse_datetime(str(timestamp))
+        if parsed is None:
+            return None
+        if parsed.tzinfo is None:
+            parsed = dt_util.as_local(parsed.replace(
+                tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        return parsed.isoformat(timespec="seconds")
+
+    # --- transizioni osservate + notifiche ----------------------------
 
     def _process_transitions(self, state: PanelState) -> None:
         """Eventi + notifiche critiche solo su transizioni reali.
 
-        La prima osservazione nota è baseline silenziosa (vedi
+        La prima osservazione nota e baseline silenziosa (vedi
         alerts.TransitionTracker): niente falsi allo startup.
         """
         timestamp = dt_util.now().isoformat(timespec="seconds")
         new_events = self._tracker.process(state, timestamp)
         if not new_events:
             return
-        self.events = (self.events + new_events)[-MAX_EVENTS:]
+        for event in new_events:
+            event.setdefault("source", "observed")
+        self.events = prune_events(self.events + new_events,
+                                   self.events_max,
+                                   self.events_retention_days, dt_util.now())
+        self._schedule_store_save()
+        # La centrale ha registrato l'evento: rileggi la sua memoria
+        # a breve (in background, senza bloccare il poll).
+        self._panel_events_due = min(self._panel_events_due,
+                                     time.monotonic() + 15)
         options = dict(self.entry.options or {})
         service = normalize_notify_service(options.get(CONF_NOTIFY_SERVICE))
         if service is None:
@@ -73,44 +183,87 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
                 "Notifica allarme non inviata: servizio notify.%s "
                 "non disponibile", service)
 
+    # --- permessi e comandi -------------------------------------------
+
     @property
     def permissions(self) -> dict:
         options = dict(self.entry.options or {})
         return {
             "arm_users": list(options.get(CONF_ARM_USERS) or []),
             "disarm_users": list(options.get(CONF_DISARM_USERS) or []),
-            "default_admins": CONF_ARM_USERS not in options and CONF_DISARM_USERS not in options,
+            "exclude_users": list(options.get(CONF_EXCLUDE_USERS) or []),
+            "default_admins": not any(
+                key in options for key in
+                (CONF_ARM_USERS, CONF_DISARM_USERS, CONF_EXCLUDE_USERS)),
+            # Opzioni pre-0.4.0 senza lista esclusione: vale disarm.
+            "exclude_fallback_disarm": CONF_EXCLUDE_USERS not in options,
         }
 
-    async def async_command(self, armed: bool, code: str | None, user_id: str | None,
-                            partition: int | None = None) -> None:
-        """Verifica utente autorizzato + codice allarme, poi comanda la centrale."""
-        action = "arm" if armed else "disarm"
+    async def _async_authorize(self, action: str, code: str | None,
+                               user_id: str | None) -> None:
+        """Utente autorizzato + codice + lockout, lato server.
+
+        Stesso contatore tentativi per arm/disarm/esclusione linee:
+        5 codici errati = comandi bloccati 5 minuti.
+        """
         user = await self.hass.auth.async_get_user(user_id) if user_id else None
-        if not is_authorized(self.entry.options, user_id, bool(user and user.is_admin), action):
-            raise HomeAssistantError("Utente non autorizzato a comandare l'allarme")
+        if not is_authorized(self.entry.options, user_id,
+                             bool(user and user.is_admin), action):
+            raise HomeAssistantError(
+                "Utente non autorizzato a comandare l'allarme")
         if time.monotonic() < self._locked_until:
-            raise HomeAssistantError("Troppi tentativi errati: riprova tra qualche minuto")
-        if not code or not hmac.compare_digest(str(code), str(self.entry.data[CONF_CODE])):
+            raise HomeAssistantError(
+                "Troppi tentativi errati: riprova tra qualche minuto")
+        if not code or not hmac.compare_digest(
+                str(code), str(self.entry.data[CONF_CODE])):
             self._failed += 1
             if self._failed >= 5:
                 self._failed = 0
                 self._locked_until = time.monotonic() + 300
             raise HomeAssistantError("Codice allarme errato")
         self._failed = 0
+
+    async def async_command(self, armed: bool, code: str | None,
+                            user_id: str | None,
+                            partition: int | None = None) -> None:
+        """Inserimento/disinserimento totale o singola partizione."""
+        if partition is not None and self.data is not None \
+                and self.data.partitions and not any(
+                    p.number == partition for p in self.data.partitions):
+            raise HomeAssistantError(f"Partizione {partition} non nota")
+        await self._async_authorize("arm" if armed else "disarm",
+                                    code, user_id)
         try:
             await self.client.async_command(armed, partition)
         except DefenderError as err:
             raise HomeAssistantError(f"Comando allarme fallito: {err}") from err
         await self._async_refresh_after_command(armed, partition)
+        self._maybe_fetch_panel_events(force=True)
+
+    async def async_set_line_exclusion(self, number: int, excluded: bool,
+                                       code: str | None,
+                                       user_id: str | None) -> None:
+        """Escludi/includi una linea (s_line_exclusion), mai uscite."""
+        if self.data is not None and self.data.lines and not any(
+                line.number == number for line in self.data.lines):
+            raise HomeAssistantError(f"Linea {number} non nota")
+        await self._async_authorize("exclude", code, user_id)
+        try:
+            await self.client.async_set_line_exclusion(number, excluded)
+        except DefenderError as err:
+            raise HomeAssistantError(
+                f"Esclusione linea fallita: {err}") from err
+        await self._async_refresh_after_exclusion(number, excluded)
+        self._maybe_fetch_panel_events(force=True)
 
     def _command_reflected(self, armed: bool, partition: int | None) -> bool:
-        """Lo stato letto dalla centrale rispecchia già il comando?"""
+        """Lo stato letto dalla centrale rispecchia gia il comando?"""
         data = self.data
         if data is None or not data.partitions:
             return False
         if partition is not None:
-            part = next((p for p in data.partitions if p.number == partition), None)
+            part = next((p for p in data.partitions
+                         if p.number == partition), None)
             return part is not None and part.armed is armed
         if armed:
             return data.armed
@@ -123,11 +276,11 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
         async_request_refresh passa dal debouncer del coordinator
         (cooldown di 10 s): dopo un disarmo la card restava sullo stato
         vecchio fino al poll successivo. Qui si usa async_refresh, che
-        è immediato, forzando la priorità sullo stato centrale e
-        riprovando a breve finché la centrale non rispecchia il comando
-        (il MOD-LAN può impiegare un istante ad applicarlo). Se dopo i
-        tentativi lo stato non è ancora allineato, resta il poll
-        periodico a chiudere il cerchio: il comando è già stato
+        e immediato, forzando la priorita sullo stato centrale e
+        riprovando a breve finche la centrale non rispecchia il comando
+        (il MOD-LAN puo impiegare un istante ad applicarlo). Se dopo i
+        tentativi lo stato non e ancora allineato, resta il poll
+        periodico a chiudere il cerchio: il comando e gia stato
         accettato dalla centrale, non va segnalato come fallito.
         """
         for delay in (0.0, 0.6, 1.2, 2.0):
@@ -135,9 +288,28 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
                 await asyncio.sleep(delay)
             self.client.prefer_panel_state()
             await self.async_refresh()
-            if self.last_update_success and self._command_reflected(armed, partition):
+            if self.last_update_success and self._command_reflected(
+                    armed, partition):
                 return
         _LOGGER.debug(
             "Stato allarme non ancora allineato al comando (armed=%s, "
             "partition=%s) dopo i refresh immediati; attendo il poll",
             armed, partition)
+
+    async def _async_refresh_after_exclusion(self, number: int,
+                                             excluded: bool) -> None:
+        """Refresh immediato dopo esclusione/inclusione linea."""
+        for delay in (0.0, 0.6, 1.2, 2.0):
+            if delay:
+                await asyncio.sleep(delay)
+            self.client.prefer_line_state()
+            await self.async_refresh()
+            if not self.last_update_success or self.data is None:
+                continue
+            line = next((item for item in self.data.lines
+                         if item.number == number), None)
+            if line is not None and bool(line.excluded) is excluded:
+                return
+        _LOGGER.debug(
+            "Esclusione linea %s non ancora riflessa nello stato letto; "
+            "attendo il poll", number)

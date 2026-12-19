@@ -8,9 +8,11 @@ from homeassistant.helpers.selector import (BooleanSelector, NumberSelector, Num
     SelectOptionDict, SelectSelector, SelectSelectorConfig, SelectSelectorMode,
     TextSelector, TextSelectorConfig, TextSelectorType)
 from .api import DefenderAuthError, DefenderClient, DefenderError
-from .const import (CONF_ARM_USERS, CONF_CODE, CONF_DISARM_USERS, CONF_HOST,
-                    CONF_NOTIFY_SERVICE, CONF_PORT, DEFAULT_PORT, DOMAIN,
-                    NOTIFY_TYPES, notify_toggle_key)
+from .const import (CONF_ARM_USERS, CONF_CODE, CONF_DISARM_USERS,
+                    CONF_EVENTS_MAX, CONF_EVENTS_RETENTION_DAYS,
+                    CONF_EXCLUDE_USERS, CONF_HOST, CONF_NOTIFY_SERVICE,
+                    CONF_PORT, DEFAULT_PORT, DOMAIN,
+                    NOTIFY_TYPES, events_settings, notify_toggle_key)
 class DefenderConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
@@ -52,10 +54,14 @@ class DefenderOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
+            max_count, retention = events_settings(user_input)
             data = {
                 CONF_ARM_USERS: list(user_input.get(CONF_ARM_USERS) or []),
                 CONF_DISARM_USERS: list(user_input.get(CONF_DISARM_USERS) or []),
+                CONF_EXCLUDE_USERS: list(user_input.get(CONF_EXCLUDE_USERS) or []),
                 CONF_NOTIFY_SERVICE: str(user_input.get(CONF_NOTIFY_SERVICE) or "").strip(),
+                CONF_EVENTS_MAX: max_count,
+                CONF_EVENTS_RETENTION_DAYS: retention,
             }
             for notify_type in NOTIFY_TYPES:
                 key = notify_toggle_key(notify_type)
@@ -70,9 +76,19 @@ class DefenderOptionsFlow(config_entries.OptionsFlow):
         # Mai configurato: preseleziona gli amministratori (default attuale).
         admins = [user.id for user in users if user.is_active and user.is_admin
                   and not user.system_generated]
+        # Esclusione linee mai configurata: preseleziona chi puo
+        # disinserire (fallback attuale), o gli amministratori.
+        exclude_default = list(current.get(
+            CONF_EXCLUDE_USERS, current.get(CONF_DISARM_USERS, admins)))
+        max_count, retention = events_settings(current)
         fields = {
             vol.Optional(CONF_ARM_USERS, default=list(current.get(CONF_ARM_USERS, admins))): selector,
             vol.Optional(CONF_DISARM_USERS, default=list(current.get(CONF_DISARM_USERS, admins))): selector,
+            vol.Optional(CONF_EXCLUDE_USERS, default=exclude_default): selector,
+            vol.Optional(CONF_EVENTS_MAX, default=max_count): NumberSelector(
+                NumberSelectorConfig(min=10, max=500, step=10, mode="box")),
+            vol.Optional(CONF_EVENTS_RETENTION_DAYS, default=retention): NumberSelector(
+                NumberSelectorConfig(min=0, max=3650, step=1, mode="box")),
             vol.Optional(CONF_NOTIFY_SERVICE,
                          default=str(current.get(CONF_NOTIFY_SERVICE) or "")): TextSelector(),
         }

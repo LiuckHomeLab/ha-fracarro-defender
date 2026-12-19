@@ -22,8 +22,8 @@
   "options": {
     "step": {
       "init": {
-        "title": "Command permissions and critical notifications",
-        "description": "Pick who may arm and who may disarm (nobody selected = nobody can command). Notify service for critical notifications (e.g. notify.family): empty = no notifications. Notifications fire only on real transitions, never at startup.",
+        "title": "Command permissions, critical notifications and events",
+        "description": "Pick who may arm, disarm and exclude/include lines (nobody selected = nobody can command; every command also requires the alarm code). Notify service for critical notifications: empty = no notifications. Events: maximum kept and retention days for observed events (0 = no expiry).",
         "data": {
           "arm_users": "Can arm",
           "disarm_users": "Can disarm",
@@ -33,7 +33,72 @@
           "notify_low_battery": "Notify: low battery",
           "notify_no_mains": "Notify: mains failure",
           "notify_fault": "Notify: fault",
-          "notify_overload": "Notify: overload"
+          "notify_overload": "Notify: overload",
+          "exclude_users": "Can exclude/include lines",
+          "events_max": "Events: maximum count",
+          "events_retention_days": "Events: retention (days, 0 = unlimited)"
+        }
+      }
+    }
+  },
+  "services": {
+    "arm_partition": {
+      "name": "Arm partition",
+      "description": "Arm a single partition (partial). Requires the alarm code and server-side arm permission.",
+      "fields": {
+        "partition": {
+          "name": "Partition"
+        },
+        "code": {
+          "name": "Alarm code"
+        },
+        "entry_id": {
+          "name": "Entry ID (multiple panels only)"
+        }
+      }
+    },
+    "disarm_partition": {
+      "name": "Disarm partition",
+      "description": "Disarm a single partition. Requires the alarm code and server-side disarm permission.",
+      "fields": {
+        "partition": {
+          "name": "Partition"
+        },
+        "code": {
+          "name": "Alarm code"
+        },
+        "entry_id": {
+          "name": "Entry ID (multiple panels only)"
+        }
+      }
+    },
+    "exclude_line": {
+      "name": "Exclude line",
+      "description": "Exclude (bypass) a line. Requires the alarm code and server-side exclusion permission.",
+      "fields": {
+        "line": {
+          "name": "Line"
+        },
+        "code": {
+          "name": "Alarm code"
+        },
+        "entry_id": {
+          "name": "Entry ID (multiple panels only)"
+        }
+      }
+    },
+    "include_line": {
+      "name": "Include line",
+      "description": "Re-include an excluded line. Requires the alarm code and server-side exclusion permission.",
+      "fields": {
+        "line": {
+          "name": "Line"
+        },
+        "code": {
+          "name": "Alarm code"
+        },
+        "entry_id": {
+          "name": "Entry ID (multiple panels only)"
         }
       }
     }

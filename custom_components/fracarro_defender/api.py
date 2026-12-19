@@ -16,7 +16,8 @@ from typing import Any
 import aiohttp
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from .const import AES_IV, AES_KEY
+from .const import AES_IV, AES_KEY, PANEL_EVENTS_DOWNLOAD
+from .events import parse_memory_events
 
 
 class DefenderError(Exception):
@@ -557,6 +558,11 @@ class DefenderClient:
             self.info["_partitions"] = "|".join(parts)
         return values
 
+    def prefer_line_state(self) -> None:
+        """Il prossimo s_get_all chiede con priorita lo stato linee
+        (dopo un'esclusione/inclusione linea)."""
+        self._priority_idx = 1
+
     def prefer_panel_state(self) -> None:
         """Il prossimo s_get_all chiede con priorità lo stato centrale.
 
@@ -634,8 +640,22 @@ class DefenderClient:
             state.partitions = merged
         return state
 
+    @staticmethod
+    def _check_st_code(text: str) -> None:
+        try:
+            root = ET.fromstring(text)
+            values = {el.tag.upper(): (el.text or "").strip()
+                      for el in root.iter() if el.text}
+        except ET.ParseError:
+            values = {}
+        if values.get("ST_CODE", "0") not in {"0", ""}:
+            raise DefenderAuthError(f"ST_CODE={values.get('ST_CODE')}")
+
     async def async_command(self, armed: bool, partition: int | None = None) -> None:
-        """s_command_part come l'app: code/session/set[/part] cifrati con rnd."""
+        """s_command_part come l'app: code/session/set[/part] cifrati con rnd.
+
+        Senza part = totale; con part = singola partizione (parziale).
+        """
         if self._session_id is None:
             await self.connect()
         rnd = secrets.token_bytes(16)
@@ -647,13 +667,46 @@ class DefenderClient:
         if partition is not None:
             params["part"] = crypt(str(partition), rnd)
         text = await self._get("s_command_part", params)
+        self._check_st_code(text)
+
+    async def async_set_line_exclusion(self, number: int, excluded: bool) -> None:
+        """s_line_exclusion come l'app (LineBypass): set ON=bypass in chiaro.
+
+        Solo linee: nessuna attivazione/esclusione uscite in questo
+        client, per scelta (uscite in sola lettura).
+        """
+        if self._session_id is None:
+            await self.connect()
+        rnd = secrets.token_bytes(16)
+        text = await self._get("s_line_exclusion", {
+            "code": prepare_usercode(self._code, rnd),
+            "session_id": crypt(self._session_id or "", rnd),
+            "set": "ON" if excluded else "OFF",
+            "number": str(number),
+        })
+        self._check_st_code(text)
+
+    async def async_get_memory_events(
+            self, count: int = PANEL_EVENTS_DOWNLOAD) -> list[dict]:
+        """s_mem_ev come l'app (LoadEvent): ultimi eventi, 1 = piu recente.
+
+        Sola lettura. Parametri: code/session cifrati con rnd,
+        auth_code=Crypt(rnd), event_start=1, event_num=count.
+        """
+        if self._session_id is None:
+            await self.connect()
+        rnd = secrets.token_bytes(16)
+        text = await self._get("s_mem_ev", {
+            "code": prepare_usercode(self._code, rnd),
+            "session_id": crypt(self._session_id or "", rnd),
+            "auth_code": crypt(rnd),
+            "event_start": "1",
+            "event_num": str(count),
+        })
         try:
-            root = ET.fromstring(text)
-            values = {el.tag.upper(): (el.text or "").strip() for el in root.iter() if el.text}
-        except ET.ParseError:
-            values = {}
-        if values.get("ST_CODE", "0") not in {"0", ""}:
-            raise DefenderAuthError(f"ST_CODE={values.get('ST_CODE')}")
+            return parse_memory_events(text)
+        except ET.ParseError as err:
+            raise DefenderError(f"s_mem_ev: risposta non XML ({err})") from err
 
     async def async_test(self) -> dict[str, str]:
         """Valida host+codice con s_connect (sola lettura)."""

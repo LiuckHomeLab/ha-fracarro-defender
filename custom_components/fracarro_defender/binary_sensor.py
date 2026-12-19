@@ -1,4 +1,4 @@
-"""Linee, guasti e uscite (sola lettura)."""
+"""Linee, guasti e uscite (uscite in sola lettura; esclusione linee via servizi con codice)."""
 from __future__ import annotations
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.config_entries import ConfigEntry
@@ -42,7 +42,7 @@ class LineSensor(DefenderEntity, BinarySensorEntity):
         line = self._line()
         if not line:
             return {}
-        return {"aperta": line.open, "esclusa": line.excluded, "inserita": line.armed, "bypassata": line.bypassed, "allarme": line.alarm}
+        return {"numero": line.number, "aperta": line.open, "esclusa": line.excluded, "inserita": line.armed, "bypassata": line.bypassed, "allarme": line.alarm}
 class FaultSensor(DefenderEntity, BinarySensorEntity):
     def __init__(self, coordinator, key, name, device_class):
         super().__init__(coordinator, key, name)

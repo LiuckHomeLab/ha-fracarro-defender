@@ -1,0 +1,75 @@
+arm_partition:
+  fields:
+    partition:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 64
+          mode: box
+    code:
+      required: true
+      selector:
+        text:
+          type: password
+    entry_id:
+      required: false
+      selector:
+        text:
+
+disarm_partition:
+  fields:
+    partition:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 64
+          mode: box
+    code:
+      required: true
+      selector:
+        text:
+          type: password
+    entry_id:
+      required: false
+      selector:
+        text:
+
+exclude_line:
+  fields:
+    line:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 64
+          mode: box
+    code:
+      required: true
+      selector:
+        text:
+          type: password
+    entry_id:
+      required: false
+      selector:
+        text:
+
+include_line:
+  fields:
+    line:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 64
+          mode: box
+    code:
+      required: true
+      selector:
+        text:
+          type: password
+    entry_id:
+      required: false
+      selector:
+        text:
