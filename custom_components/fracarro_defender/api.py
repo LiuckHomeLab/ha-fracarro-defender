@@ -105,13 +105,29 @@ class Line:
 
 
 @dataclass
+class Output:
+    """Uscita centrale, sola lettura: nessun comando di attivazione.
+
+    Nome/tipo/manuale sono valorizzati solo se il MOD-LAN li espone in
+    OUTPUT_STATUS; altrimenti restano vuoti/None (ignoti, non inventati).
+    """
+
+    number: int | None = None
+    name: str = ""
+    status: str = ""
+    active: bool | None = None
+    type: str = ""
+    manual: bool | None = None
+
+
+@dataclass
 class PanelState:
     panel_type: str = ""
     panel_version: str = ""
     modlan_version: str = ""
     partitions: list[Partition] = field(default_factory=list)
     lines: list[Line] = field(default_factory=list)
-    outputs: list[dict[str, Any]] = field(default_factory=list)
+    outputs: list[Output] = field(default_factory=list)
     faults: dict[str, bool] = field(default_factory=dict)
     raw_status: str = ""
     panel_on: bool | None = None
@@ -168,6 +184,30 @@ def _truthy(value: Any) -> bool:
 def _child_text(el: ET.Element, tag: str) -> str:
     child = el.find(tag)
     return (child.text or "").strip() if child is not None and child.text else ""
+
+
+def _output_active(status: str) -> bool | None:
+    up = status.strip().upper()
+    if up in {"ACTIVATED", "ON", "TRUE", "1", "OPEN"}:
+        return True
+    if up in {"DEACTIVATED", "OFF", "FALSE", "0", "CLOSED"}:
+        return False
+    return None
+
+
+def _output_manual(type_text: str, manual_text: str) -> bool | None:
+    """Manuale solo se il protocollo lo dice; altrimenti ignoto (None)."""
+    manual_up = str(manual_text or "").strip().upper()
+    if manual_up in {"1", "ON", "TRUE", "YES", "MANUAL", "MANUALE"}:
+        return True
+    if manual_up in {"0", "OFF", "FALSE", "NO", "AUTO", "AUTOMATIC", "AUTOMATICA"}:
+        return False
+    type_up = str(type_text or "").strip().upper()
+    if "MANUAL" in type_up:
+        return True
+    if "AUTO" in type_up:
+        return False
+    return None
 
 
 _KNOWN_STATUS = {
@@ -360,12 +400,28 @@ def parse_state(text: str, auth_key: str | bytes = "") -> PanelState:
     if output_section is not None:
         state.output_section_seen = True
         time = _desc_time(output_section)
+        seen_outputs: set[int] = set()
         for out_el in [c for c in output_section.iter() if c.tag.upper() == "OUTPUT"]:
             num_text = _child_text(out_el, "NUMBER") or out_el.get("NUMBER")
+            number = int(num_text) if num_text and num_text.lstrip("-").isdigit() else None
+            if number is not None:
+                if number in seen_outputs:
+                    continue
+                seen_outputs.add(number)
             status_el = next((c for c in out_el.iter()
                               if c is not out_el and c.tag.upper() == "STATUS"), None)
             status = _decoded(status_el.text or "", auth_key, time).upper() if status_el is not None else ""
-            state.outputs.append({"number": int(num_text) if num_text else None, "status": status})
+            # Nome/tipo/manuale: solo se esposti (figli o attributi),
+            # mai dedotti dal numero. Sola lettura: nessun comando.
+            name = (_child_text(out_el, "NAME") or out_el.get("NAME")
+                    or out_el.get("name") or "")
+            out_type = (_child_text(out_el, "TYPE") or _child_text(out_el, "MODE")
+                        or out_el.get("TYPE") or out_el.get("MODE") or "")
+            manual_text = _child_text(out_el, "MANUAL") or out_el.get("MANUAL") or ""
+            state.outputs.append(Output(
+                number=number, name=name, status=status,
+                active=_output_active(status), type=out_type,
+                manual=_output_manual(out_type, manual_text)))
 
     # Fallback vecchio formato a attributi (test/sintetico), solo se vuoto.
     if not state.partitions and not state.lines:
@@ -423,6 +479,23 @@ def _parse_json(data: Any, state: PanelState) -> None:
                             "OPEN" in st, "EXCLUDED" in st or "BYPASS" in st,
                             "ARMED" in st and "UNARMED" not in st,
                             "BYPASS" in st, "ALARM" in st))
+            if isinstance(keys.get("OUTPUT"), list):
+                state.output_section_seen = True
+                for out in keys["OUTPUT"]:
+                    if not isinstance(out, dict):
+                        continue
+                    item = {str(k).upper(): v for k, v in out.items()}
+                    raw = item.get("STATUS", "")
+                    status = (" | ".join(str(s) for s in raw)
+                              if isinstance(raw, list) else str(raw)).upper()
+                    out_type = str(item.get("TYPE", item.get("MODE", "")) or "")
+                    number = item.get("NUMBER")
+                    state.outputs.append(Output(
+                        number=int(number) if number is not None else None,
+                        name=str(item.get("NAME", "") or ""),
+                        status=status, active=_output_active(status),
+                        type=out_type,
+                        manual=_output_manual(out_type, str(item.get("MANUAL", "") or ""))))
             for value in obj.values():
                 walk(value)
         elif isinstance(obj, list):

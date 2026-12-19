@@ -5,28 +5,35 @@
         "title": "Fracarro Defender",
         "description": "Local MOD-LAN IP and alarm user code. The same code is required to arm/disarm.",
         "data": {
-          "host": "Indirizzo IP MOD-LAN",
-          "port": "Porta",
-          "code": "Codice utente"
+          "host": "MOD-LAN IP address",
+          "port": "Port",
+          "code": "User code"
         }
       }
     },
     "error": {
-      "cannot_connect": "Impossibile collegarsi al MOD-LAN",
-      "invalid_auth": "Codice utente rifiutato"
+      "cannot_connect": "Cannot connect to the MOD-LAN",
+      "invalid_auth": "User code rejected"
     },
     "abort": {
-      "already_configured": "Gia configurato"
+      "already_configured": "Already configured"
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Users allowed to command the alarm",
-        "description": "Pick who may arm and who may disarm. Nobody selected = nobody can command; the Jarvis alarm card stays hidden for unauthorized users.",
+        "title": "Command permissions and critical notifications",
+        "description": "Pick who may arm and who may disarm (nobody selected = nobody can command). Notify service for critical notifications (e.g. notify.family): empty = no notifications. Notifications fire only on real transitions, never at startup.",
         "data": {
           "arm_users": "Can arm",
-          "disarm_users": "Can disarm"
+          "disarm_users": "Can disarm",
+          "notify_service": "Notify service (empty = no notifications)",
+          "notify_triggered": "Notify: alarm triggered",
+          "notify_tamper": "Notify: tamper",
+          "notify_low_battery": "Notify: low battery",
+          "notify_no_mains": "Notify: mains failure",
+          "notify_fault": "Notify: fault",
+          "notify_overload": "Notify: overload"
         }
       }
     }

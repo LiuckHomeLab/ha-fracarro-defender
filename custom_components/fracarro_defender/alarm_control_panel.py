@@ -5,7 +5,8 @@ from homeassistant.components.alarm_control_panel import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from .const import DOMAIN
+from .alerts import FAULT_TYPES
+from .const import DOMAIN, VERSION
 from .entity import DefenderEntity
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
@@ -19,6 +20,8 @@ class DefenderPanel(DefenderEntity, AlarmControlPanelEntity):
     _attr_supported_features = AlarmControlPanelEntityFeature.ARM_AWAY
     _attr_code_format = CodeFormat.NUMBER
     _attr_code_arm_required = True
+    # Liste di dettaglio per la card: fuori dal recorder (cambiano spesso).
+    _unrecorded_attributes = frozenset({"partitions", "lines", "outputs"})
 
     def __init__(self, coordinator, number, name):
         key = "allarme" if number is None else f"partizione_{number}"
@@ -45,13 +48,41 @@ class DefenderPanel(DefenderEntity, AlarmControlPanelEntity):
 
     @property
     def extra_state_attributes(self):
+        """Dettaglio per card/automazioni: partizioni, linee, guasti, uscite.
+
+        Solo dati di stato: mai codice allarme o credenziali. Le uscite
+        sono in sola lettura (active True/False/None=ignoto, manual
+        True/False/None=non esposto dal MOD-LAN).
+        """
         data = self.coordinator.data
         attrs = dict(self.coordinator.permissions)
-        if self._number is None:
-            attrs["partitions"] = [
-                {"number": p.number, "name": p.name, "armed": p.armed} for p in data.partitions]
-            attrs["lines_total"] = len(data.lines)
-            attrs["lines_open"] = sum(1 for line in data.lines if line.open)
+        if self._number is not None:
+            part = next((p for p in data.partitions if p.number == self._number), None)
+            attrs["partition"] = ({"number": part.number, "name": part.name,
+                                   "armed": part.armed, "alarm": part.alarm}
+                                  if part else None)
+            return attrs
+        attrs["integration_version"] = VERSION
+        attrs["panel_known"] = data.panel_known
+        attrs["entry_time"] = data.entry_time
+        attrs["exit_time"] = data.exit_time
+        attrs["partitions"] = [
+            {"number": p.number, "name": p.name, "armed": p.armed, "alarm": p.alarm}
+            for p in data.partitions]
+        attrs["lines"] = [
+            {"number": line.number, "name": line.name, "open": line.open,
+             "excluded": line.excluded, "armed": line.armed,
+             "bypassed": line.bypassed, "alarm": line.alarm}
+            for line in data.lines]
+        attrs["lines_total"] = len(data.lines)
+        attrs["lines_open"] = sum(1 for line in data.lines if line.open)
+        attrs["lines_excluded"] = sum(1 for line in data.lines if line.excluded)
+        attrs["faults"] = {key: bool(data.faults.get(key)) for key in FAULT_TYPES}
+        attrs["outputs"] = [
+            {"number": o.number, "name": o.name or None, "type": o.type or None,
+             "manual": o.manual, "active": o.active, "status": o.status or None,
+             "read_only": True}
+            for o in data.outputs]
         return attrs
 
     def _user_id(self):

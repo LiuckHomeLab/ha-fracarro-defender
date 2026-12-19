@@ -4,10 +4,13 @@ from typing import Any
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.selector import (NumberSelector, NumberSelectorConfig, SelectOptionDict,
-    SelectSelector, SelectSelectorConfig, SelectSelectorMode, TextSelector, TextSelectorConfig, TextSelectorType)
+from homeassistant.helpers.selector import (BooleanSelector, NumberSelector, NumberSelectorConfig,
+    SelectOptionDict, SelectSelector, SelectSelectorConfig, SelectSelectorMode,
+    TextSelector, TextSelectorConfig, TextSelectorType)
 from .api import DefenderAuthError, DefenderClient, DefenderError
-from .const import CONF_ARM_USERS, CONF_CODE, CONF_DISARM_USERS, CONF_HOST, CONF_PORT, DEFAULT_PORT, DOMAIN
+from .const import (CONF_ARM_USERS, CONF_CODE, CONF_DISARM_USERS, CONF_HOST,
+                    CONF_NOTIFY_SERVICE, CONF_PORT, DEFAULT_PORT, DOMAIN,
+                    NOTIFY_TYPES, notify_toggle_key)
 class DefenderConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
@@ -37,17 +40,27 @@ class DefenderConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class DefenderOptionsFlow(config_entries.OptionsFlow):
-    """Chi puo armare/disarmare: selezione utenti HA, separata per azione."""
+    """Permessi comandi (utenti HA per azione) e notifiche critiche.
+
+    Servizio notify vuoto = nessuna notifica (nessun default nel
+    codice); cancellarlo nelle opzioni lo disattiva davvero, perché
+    le opzioni salvate sostituiscono per intero le precedenti.
+    """
 
     def __init__(self, config_entry) -> None:
         self._entry = config_entry
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
-            return self.async_create_entry(title="", data={
+            data = {
                 CONF_ARM_USERS: list(user_input.get(CONF_ARM_USERS) or []),
                 CONF_DISARM_USERS: list(user_input.get(CONF_DISARM_USERS) or []),
-            })
+                CONF_NOTIFY_SERVICE: str(user_input.get(CONF_NOTIFY_SERVICE) or "").strip(),
+            }
+            for notify_type in NOTIFY_TYPES:
+                key = notify_toggle_key(notify_type)
+                data[key] = bool(user_input.get(key, True))
+            return self.async_create_entry(title="", data=data)
         users = await self.hass.auth.async_get_users()
         options = [SelectOptionDict(value=user.id, label=user.name or user.id)
                    for user in users if user.is_active and not user.system_generated]
@@ -57,8 +70,13 @@ class DefenderOptionsFlow(config_entries.OptionsFlow):
         # Mai configurato: preseleziona gli amministratori (default attuale).
         admins = [user.id for user in users if user.is_active and user.is_admin
                   and not user.system_generated]
-        schema = vol.Schema({
+        fields = {
             vol.Optional(CONF_ARM_USERS, default=list(current.get(CONF_ARM_USERS, admins))): selector,
             vol.Optional(CONF_DISARM_USERS, default=list(current.get(CONF_DISARM_USERS, admins))): selector,
-        })
-        return self.async_show_form(step_id="init", data_schema=schema)
+            vol.Optional(CONF_NOTIFY_SERVICE,
+                         default=str(current.get(CONF_NOTIFY_SERVICE) or "")): TextSelector(),
+        }
+        for notify_type in NOTIFY_TYPES:
+            key = notify_toggle_key(notify_type)
+            fields[vol.Optional(key, default=bool(current.get(key, True)))] = BooleanSelector()
+        return self.async_show_form(step_id="init", data_schema=vol.Schema(fields))

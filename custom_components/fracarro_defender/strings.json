@@ -22,11 +22,18 @@
   "options": {
     "step": {
       "init": {
-        "title": "Utenti autorizzati ai comandi allarme",
-        "description": "Scegli chi puo armare e chi puo disarmare. Nessuno selezionato = nessuno comanda; la card allarme Jarvis resta nascosta ai non autorizzati.",
+        "title": "Permessi comandi e notifiche critiche",
+        "description": "Scegli chi puo armare e chi puo disarmare (nessuno selezionato = nessuno comanda; la card allarme Jarvis resta nascosta ai non autorizzati). Servizio notify per le notifiche critiche (es. notify.famiglia): vuoto = nessuna notifica. Le notifiche partono solo su transizioni reali, mai allo startup.",
         "data": {
           "arm_users": "Puo armare",
-          "disarm_users": "Puo disarmare"
+          "disarm_users": "Puo disarmare",
+          "notify_service": "Servizio notify (vuoto = nessuna notifica)",
+          "notify_triggered": "Notifica: allarme scattato",
+          "notify_tamper": "Notifica: tamper",
+          "notify_low_battery": "Notifica: batteria scarica",
+          "notify_no_mains": "Notifica: mancanza rete",
+          "notify_fault": "Notifica: guasto",
+          "notify_overload": "Notifica: sovraccarico"
         }
       }
     }

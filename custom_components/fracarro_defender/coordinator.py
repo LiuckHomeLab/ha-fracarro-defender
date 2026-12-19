@@ -10,21 +10,68 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+from .alerts import TransitionTracker, build_notification
 from .api import DefenderClient, DefenderError, PanelState
-from .const import CONF_ARM_USERS, CONF_CODE, CONF_DISARM_USERS, CONF_HOST, CONF_PORT, DEFAULT_PORT, DOMAIN, is_authorized
+from .const import (CONF_ARM_USERS, CONF_CODE, CONF_DISARM_USERS, CONF_HOST,
+                    CONF_NOTIFY_SERVICE, CONF_PORT, DEFAULT_PORT, DOMAIN,
+                    is_authorized, normalize_notify_service, notify_toggle_key)
 _LOGGER = logging.getLogger(__name__)
+MAX_EVENTS = 50
 class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=timedelta(seconds=5))
         self.entry = entry
         self._failed = 0
         self._locked_until = 0.0
+        self._tracker = TransitionTracker()
+        # Eventi osservati da HA (cronologici, max MAX_EVENTS). Non
+        # persistono al riavvio: la memoria eventi centrale (s_mem_ev)
+        # non è usata, formato risposta non verificato sul campo.
+        self.events: list[dict] = []
         self.client = DefenderClient(async_get_clientsession(hass), entry.data[CONF_HOST], entry.data.get(CONF_PORT, DEFAULT_PORT), entry.data[CONF_CODE])
     async def _async_update_data(self) -> PanelState:
         try:
-            return await self.client.async_get_state()
+            state = await self.client.async_get_state()
         except DefenderError as err:
             raise UpdateFailed(str(err)) from err
+        self._process_transitions(state)
+        return state
+
+    def _process_transitions(self, state: PanelState) -> None:
+        """Eventi + notifiche critiche solo su transizioni reali.
+
+        La prima osservazione nota è baseline silenziosa (vedi
+        alerts.TransitionTracker): niente falsi allo startup.
+        """
+        timestamp = dt_util.now().isoformat(timespec="seconds")
+        new_events = self._tracker.process(state, timestamp)
+        if not new_events:
+            return
+        self.events = (self.events + new_events)[-MAX_EVENTS:]
+        options = dict(self.entry.options or {})
+        service = normalize_notify_service(options.get(CONF_NOTIFY_SERVICE))
+        if service is None:
+            return  # servizio vuoto/non valido: nessuna notifica
+        for event in new_events:
+            notification = build_notification(event)
+            if notification is None:
+                continue
+            toggle, title, message = notification
+            if not options.get(notify_toggle_key(toggle), True):
+                continue
+            self.hass.async_create_task(
+                self._async_notify(service, title, message))
+
+    async def _async_notify(self, service: str, title: str, message: str) -> None:
+        try:
+            await self.hass.services.async_call(
+                "notify", service, {"title": title, "message": message},
+                blocking=True)
+        except Exception:  # noqa: BLE001 - notifica mai bloccante per il poll
+            _LOGGER.warning(
+                "Notifica allarme non inviata: servizio notify.%s "
+                "non disponibile", service)
 
     @property
     def permissions(self) -> dict:

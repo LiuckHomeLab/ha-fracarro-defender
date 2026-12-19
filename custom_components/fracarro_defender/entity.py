@@ -2,7 +2,7 @@
 from __future__ import annotations
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from .const import DOMAIN
+from .const import DOMAIN, VERSION
 from .coordinator import DefenderCoordinator
 class DefenderEntity(CoordinatorEntity[DefenderCoordinator]):
     _attr_has_entity_name = True
@@ -11,4 +11,4 @@ class DefenderEntity(CoordinatorEntity[DefenderCoordinator]):
         self._attr_unique_id = f"{coordinator.entry.entry_id}_{key}"
         self._attr_suggested_object_id = f"fracarro_defender_{key}"
         self._attr_name = name
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, coordinator.entry.entry_id)}, name="Fracarro Defender", manufacturer="Fracarro", model="Defender / MOD-LAN")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, coordinator.entry.entry_id)}, name="Fracarro Defender", manufacturer="Fracarro", model="Defender / MOD-LAN", sw_version=VERSION)

@@ -1,4 +1,4 @@
-"""Linee e guasti."""
+"""Linee, guasti e uscite (sola lettura)."""
 from __future__ import annotations
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.config_entries import ConfigEntry
@@ -9,17 +9,23 @@ from .entity import DefenderEntity
 FAULTS = {"no_mains": ("Mancanza rete", BinarySensorDeviceClass.PROBLEM), "low_battery": ("Batteria scarica", BinarySensorDeviceClass.BATTERY), "tamper": ("Tamper", BinarySensorDeviceClass.TAMPER), "fault": ("Guasto", BinarySensorDeviceClass.PROBLEM), "overload": ("Sovraccarico", BinarySensorDeviceClass.PROBLEM)}
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    known: set[int] = set()
-    def _add_lines() -> None:
+    known_lines: set[int] = set()
+    known_outputs: set[int] = set()
+    def _add_dynamic() -> None:
+        # Linee e uscite possono comparire in un poll successivo al primo.
         new = [LineSensor(coordinator, line.number, line.name)
-               for line in coordinator.data.lines if line.number not in known]
-        known.update(line.number for line in coordinator.data.lines)
+               for line in coordinator.data.lines if line.number not in known_lines]
+        known_lines.update(line.number for line in coordinator.data.lines)
+        new += [OutputSensor(coordinator, output.number, output.name)
+                for output in coordinator.data.outputs
+                if output.number is not None and output.number not in known_outputs]
+        known_outputs.update(output.number for output in coordinator.data.outputs
+                             if output.number is not None)
         if new:
             async_add_entities(new)
-    _add_lines()
+    _add_dynamic()
     async_add_entities([FaultSensor(coordinator, key, name, cls) for key, (name, cls) in FAULTS.items()])
-    # Le linee possono comparire in un poll successivo al primo.
-    entry.async_on_unload(coordinator.async_add_listener(_add_lines))
+    entry.async_on_unload(coordinator.async_add_listener(_add_dynamic))
 class LineSensor(DefenderEntity, BinarySensorEntity):
     _attr_device_class = BinarySensorDeviceClass.OPENING
     def __init__(self, coordinator, number, name):
@@ -45,3 +51,28 @@ class FaultSensor(DefenderEntity, BinarySensorEntity):
     @property
     def is_on(self):
         return bool(self.coordinator.data.faults.get(self._key))
+class OutputSensor(DefenderEntity, BinarySensorEntity):
+    """Uscita centrale in sola lettura: nessun comando di attivazione.
+
+    Serve a identificare le uscite (nome/tipo/manuale se il MOD-LAN li
+    espone) senza mai inviare comandi di prova alla centrale.
+    """
+    _attr_icon = "mdi:electric-switch"
+    def __init__(self, coordinator, number, name):
+        super().__init__(coordinator, f"uscita_{number}", name or f"Uscita {number}")
+        self._number = number
+    def _output(self):
+        return next((o for o in self.coordinator.data.outputs if o.number == self._number), None)
+    @property
+    def is_on(self):
+        output = self._output()
+        # Stato non decodificato/assente: unknown, mai un falso spento.
+        return output.active if output else None
+    @property
+    def extra_state_attributes(self):
+        output = self._output()
+        if not output:
+            return {"numero": self._number, "sola_lettura": True}
+        return {"numero": output.number, "nome": output.name or None,
+                "tipo": output.type or None, "manuale": output.manual,
+                "stato": output.status or None, "sola_lettura": True}
