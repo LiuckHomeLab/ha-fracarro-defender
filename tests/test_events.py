@@ -171,3 +171,58 @@ for name in ("arm_partition", "disarm_partition", "exclude_line", "include_line"
 assert "output" not in services and "siren" not in services
 
 print("events/persistence/permissions/client ok")
+
+
+# Nomi evento non decodificati ("????"): mappa su nome noto per numero,
+# ripiego numerato, omissione senza numero. Mai "????", mai inventati.
+XML_Q = """<root>
+<MEMORY_EVENT><NUMBER>1</NUMBER><DATE>2026-12-20</DATE><TIME>08:13:00</TIME>
+<TYPE><CODE>EVC_DISINSERITA</CODE><SUBCODE>0</SUBCODE><DATA>01 10 00 00</DATA>
+<USER><TYPE>2</TYPE><PARTITION><NUMBER>1</NUMBER><NAME>????????</NAME></PARTITION></USER>
+<SOURCE>KEYPAD</SOURCE></TYPE></MEMORY_EVENT>
+<MEMORY_EVENT><NUMBER>2</NUMBER><DATE>2026-12-20</DATE><TIME>07:41:00</TIME>
+<TYPE><CODE>EVL_ALLARME_INIZIO</CODE><SUBCODE>0</SUBCODE><DATA>00 00</DATA>
+<LINE><NUMBER>4</NUMBER><NAME>????????</NAME></LINE></TYPE></MEMORY_EVENT>
+<MEMORY_EVENT><NUMBER>3</NUMBER><DATE>2026-12-20</DATE><TIME>07:40:00</TIME>
+<TYPE><CODE>EVL_ESCLUSE</CODE><SUBCODE>0</SUBCODE><DATA>00 00</DATA>
+<USER><LINE><NUMBER>5</NUMBER><NAME>????????</NAME></LINE></USER>
+</TYPE></MEMORY_EVENT>
+<MEMORY_EVENT><NUMBER>4</NUMBER><DATE>2026-12-20</DATE><TIME>07:12:00</TIME>
+<TYPE><CODE>EVC_INSERITA</CODE><SUBCODE>0</SUBCODE><DATA>01 10 00 00</DATA>
+<USER><PARTITION><NAME>????????</NAME></PARTITION></USER>
+<SOURCE>KEYPAD</SOURCE></TYPE></MEMORY_EVENT>
+<MEMORY_EVENT><NUMBER>5</NUMBER><DATE>2026-12-20</DATE><TIME>06:55:00</TIME>
+<TYPE><CODE>EVM_MEMORIA_EVENTI_MPE</CODE><SUBCODE>0</SUBCODE><DATA>01 02</DATA>
+<MODULE><NUMBER>7</NUMBER><NAME>????????</NAME></MODULE>
+</TYPE></MEMORY_EVENT>
+</root>"""
+known = {"partition": {1: "Casa"}, "line": {4: "Ingresso"}}
+qevents = parse_memory_events(XML_Q, known)
+assert all("?" not in e["label"] and "?" not in e["detail"]
+           for e in qevents), qevents
+# Numero noto + nome noto -> nome reale.
+assert qevents[0]["label"] == "Disinserimento totale"
+assert qevents[0]["detail"] == "Casa - da tastiera", qevents[0]
+assert qevents[1]["detail"] == "Ingresso", qevents[1]
+# Numero noto senza nome noto -> ripiego numerato.
+assert qevents[2]["detail"] == "Linea 5", qevents[2]
+# Senza numero -> dettaglio omesso, resta la sorgente.
+assert qevents[3]["detail"] == "da tastiera", qevents[3]
+# Nome modulo illeggibile -> etichetta generica, nessun dettaglio "????".
+assert qevents[4]["label"] == "Evento modulo esterno", qevents[4]
+assert qevents[4]["detail"] == "", qevents[4]
+# Senza known_names: ripieghi numerati ovunque ci sia il numero.
+qevents = parse_memory_events(XML_Q)
+assert qevents[0]["detail"] == "Partizione 1 - da tastiera", qevents[0]
+assert qevents[1]["detail"] == "Linea 4", qevents[1]
+# Store gia persistito con "????": ripulito in lettura.
+clean = sanitize_events([
+    {"timestamp": "2026-12-20T08:13:00+01:00", "type": "partition_disarmed",
+     "label": "Partizione disinserita", "detail": "????????", "number": 1},
+    {"timestamp": "2026-12-20T07:41:00+01:00", "type": "line_alarm_on",
+     "label": "????????", "detail": "Linee in allarme: ????????.",
+     "number": 4}])
+assert clean[0]["detail"] == "Partizione 1", clean
+assert clean[1]["label"] == "Evento sconosciuto", clean
+assert "?" not in clean[1]["detail"], clean
+print("event clean-names ok")

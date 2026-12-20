@@ -11,9 +11,11 @@ pkg = types.ModuleType("fracarro_defender")
 pkg.__path__ = [str(ROOT / "custom_components/fracarro_defender")]
 sys.modules["fracarro_defender"] = pkg
 
-from fracarro_defender.alerts import TransitionTracker, build_notification
+from fracarro_defender.alerts import (TransitionTracker, build_notification,
+                                      build_notification_payload)
 from fracarro_defender.api import crypt, parse_state
-from fracarro_defender.const import VERSION, normalize_notify_service
+from fracarro_defender.const import (VERSION, clean_display_name,
+                                    normalize_notify_service, notify_open_uri)
 
 # Versione interna allineata al manifest.
 manifest = json.loads(
@@ -78,7 +80,8 @@ assert set(by_type) == {"alarm_triggered", "low_battery_on", "fault_on",
                         "overload_on", "partition_armed", "line_alarm_on"}, by_type
 toggle, title, message = build_notification(by_type["alarm_triggered"])
 assert toggle == "triggered" and title.startswith("🚨"), title
-assert "Porta ingresso" in message, message
+assert message == ("Allarme Fracarro scattato alle 06:00. "
+                   "Linee in allarme: Porta ingresso."), message
 toggle, title, _ = build_notification(by_type["low_battery_on"])
 assert toggle == "low_battery" and title.startswith("🔋"), title
 for key in ("fault_on", "overload_on"):
@@ -143,3 +146,80 @@ assert s.outputs[0].active is True and s.outputs[0].manual is True
 assert s.outputs[1].active is None and s.outputs[1].manual is None
 
 print("alerts/outputs/version ok")
+
+
+# Payload critico completo per i 6 tipi: parita vecchia automazione.
+OPEN_URI = "/dashboard-casa?jarvis-alarm=alarm_control_panel.allarme_casa"
+EXPECTED = {
+    "alarm_triggered": ("triggered", "🚨 Allarme scattato",
+                        "Allarme Fracarro scattato alle 21:38. "
+                        "Linee in allarme: Ingresso.",
+                        "fracarro-allarme-scattato"),
+    "tamper_on": ("tamper", "⚠️ Allarme: manomissione",
+                  "Tamper centrale Fracarro rilevato alle 21:38.",
+                  "fracarro-tamper"),
+    "low_battery_on": ("low_battery", "🔋 Allarme: batteria scarica",
+                       "Batteria centrale Fracarro scarica alle 21:38.",
+                       "fracarro-batteria"),
+    "no_mains_on": ("no_mains", "⚠️ Allarme: mancanza rete",
+                    "Mancanza rete elettrica centrale Fracarro alle 21:38.",
+                    "fracarro-rete"),
+    "fault_on": ("fault", "⚠️ Allarme: guasto",
+                 "Guasto centrale Fracarro rilevato alle 21:38.",
+                 "fracarro-guasto"),
+    "overload_on": ("overload", "⚠️ Allarme: sovraccarico",
+                    "Sovraccarico centrale Fracarro rilevato alle 21:38.",
+                    "fracarro-sovraccarico"),
+}
+for event_type, (toggle, title, message, tag) in EXPECTED.items():
+    event = {"type": event_type, "timestamp": "2026-12-20T21:38:12+01:00",
+             "detail": "Linee in allarme: Ingresso."
+             if event_type == "alarm_triggered" else ""}
+    got_toggle, payload = build_notification_payload(event, OPEN_URI)
+    assert got_toggle == toggle, payload
+    assert payload["title"] == title and payload["message"] == message, payload
+    assert payload["data"] == {
+        "channel": "Allarme", "importance": "high", "priority": "high",
+        "ttl": 0, "tag": tag, "clickAction": OPEN_URI,
+        "actions": [{"action": "URI", "title": "🔓 APRI ALLARME",
+                     "uri": OPEN_URI}]}, payload
+assert build_notification_payload(
+    {"type": "alarm_cleared", "timestamp": T}, OPEN_URI) is None
+# Dettaglio con nomi non decodificati: mai "????" nel messaggio.
+_, payload = build_notification_payload(
+    {"type": "alarm_triggered", "timestamp": "2026-12-20T21:38:00+01:00",
+     "detail": "Linee in allarme: ????????."}, OPEN_URI)
+assert "?" not in payload["message"], payload
+
+# URI apertura: percorso configurabile, entity derivata, default generico.
+EID = "alarm_control_panel.fracarro_defender_allarme"
+assert notify_open_uri("", EID) == f"/lovelace/0?jarvis-alarm={EID}"
+assert notify_open_uri(None, EID) == f"/lovelace/0?jarvis-alarm={EID}"
+assert notify_open_uri("/dashboard-casa", EID) == \
+    f"/dashboard-casa?jarvis-alarm={EID}"
+assert notify_open_uri("/dashboard-casa?tab=1", EID) == \
+    f"/dashboard-casa?tab=1&jarvis-alarm={EID}"
+assert notify_open_uri("/dashboard-casa?jarvis-alarm=x", EID) == \
+    "/dashboard-casa?jarvis-alarm=x"
+for bad in ("https://example.com/x", "//example.com", "dashboard-casa",
+            "/dash board"):
+    assert notify_open_uri(bad, EID) == f"/lovelace/0?jarvis-alarm={EID}", bad
+
+# Nomi display: "????" mai, ripiego numerato, parte leggibile tenuta.
+assert clean_display_name("????????", "Linea 4") == "Linea 4"
+assert clean_display_name("????", "") == ""
+assert clean_display_name("", "Partizione 1") == "Partizione 1"
+assert clean_display_name(None, "Partizione 1") == "Partizione 1"
+assert clean_display_name("Ingresso") == "Ingresso"
+assert clean_display_name("Porta ????") == "Porta"
+assert clean_display_name("�" * 6, "Linea 2") == "Linea 2"
+# Scattato con linea dal nome illeggibile: ripiego numerato nel dettaglio.
+tracker = TransitionTracker()
+tracker.process(state(), T)
+events = tracker.process(
+    state(alarm=True, lines=[line(4, True, "????????")],
+          partitions=[part(1, True, "????????")]), T)
+triggered = next(e for e in events if e["type"] == "alarm_triggered")
+assert triggered["detail"] == "Linee in allarme: Linea 4.", triggered
+assert all("?" not in e["detail"] for e in events), events
+print("critical payload/open-uri/clean-names ok")

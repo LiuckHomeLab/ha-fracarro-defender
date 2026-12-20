@@ -18,6 +18,10 @@ Store locale dal coordinator); la memoria eventi della centrale
 """
 from __future__ import annotations
 
+import re
+
+from .const import clean_display_name
+
 FAULT_TYPES = ("tamper", "low_battery", "no_mains", "fault", "overload")
 
 _FAULT_LABELS = {
@@ -28,18 +32,42 @@ _FAULT_LABELS = {
     "overload": "Sovraccarico",
 }
 
-# tipo evento -> (toggle opzioni, titolo notifica, messaggio)
+# tipo evento -> (toggle opzioni, titolo, messaggio, tag notifica).
+# Titoli/messaggi identici alla vecchia automazione di parita
+# ("Allarme - Notifiche scattato e guasti"): {ora} = HH:MM
+# dell'evento; per lo scattato segue il dettaglio linee/partizioni.
 _NOTIFICATIONS = {
-    "alarm_triggered": ("triggered", "🚨 Allarme scattato", "L'allarme è scattato."),
-    "tamper_on": ("tamper", "⚠️ Tamper allarme", "Segnalato tamper sulla centrale."),
-    "low_battery_on": ("low_battery", "🔋 Batteria allarme scarica",
-                       "La batteria della centrale è scarica."),
-    "no_mains_on": ("no_mains", "⚠️ Mancanza rete allarme",
-                    "Manca l'alimentazione di rete alla centrale."),
-    "fault_on": ("fault", "⚠️ Guasto allarme", "La centrale segnala un guasto."),
-    "overload_on": ("overload", "⚠️ Sovraccarico allarme",
-                    "La centrale segnala un sovraccarico."),
+    "alarm_triggered": (
+        "triggered", "🚨 Allarme scattato",
+        "Allarme Fracarro scattato{ora}.", "fracarro-allarme-scattato"),
+    "tamper_on": (
+        "tamper", "⚠️ Allarme: manomissione",
+        "Tamper centrale Fracarro rilevato{ora}.", "fracarro-tamper"),
+    "low_battery_on": (
+        "low_battery", "🔋 Allarme: batteria scarica",
+        "Batteria centrale Fracarro scarica{ora}.", "fracarro-batteria"),
+    "no_mains_on": (
+        "no_mains", "⚠️ Allarme: mancanza rete",
+        "Mancanza rete elettrica centrale Fracarro{ora}.", "fracarro-rete"),
+    "fault_on": (
+        "fault", "⚠️ Allarme: guasto",
+        "Guasto centrale Fracarro rilevato{ora}.", "fracarro-guasto"),
+    "overload_on": (
+        "overload", "⚠️ Allarme: sovraccarico",
+        "Sovraccarico centrale Fracarro rilevato{ora}.",
+        "fracarro-sovraccarico"),
 }
+
+
+def _event_time(event):
+    """HH:MM dal timestamp ISO dell'evento, o "" se non interpretabile."""
+    match = re.search(r"T(\d{2}):(\d{2})", str(event.get("timestamp") or ""))
+    if not match:
+        match = re.search(r"\b(\d{1,2}):(\d{2})\b",
+                          str(event.get("time") or ""))
+    if not match:
+        return ""
+    return f" alle {int(match.group(1)):02d}:{match.group(2)}"
 
 
 def build_notification(event):
@@ -47,11 +75,45 @@ def build_notification(event):
     spec = _NOTIFICATIONS.get(event.get("type"))
     if spec is None:
         return None
-    toggle, title, message = spec
-    detail = (event.get("detail") or "").strip()
+    toggle, title, template, _tag = spec
+    message = template.format(ora=_event_time(event))
+    detail = clean_display_name(event.get("detail"))
     if detail:
         message = f"{message} {detail}"
     return toggle, title, message
+
+
+def build_notification_payload(event, open_uri):
+    """(toggle, payload servizio notify) critico completo, o None.
+
+    Parita vecchia automazione: canale dedicato "Allarme",
+    importance/priority high, ttl 0, tag per tipo, pulsante
+    "🔓 APRI ALLARME" (azione URI) e clickAction sulla stessa URI
+    (dashboard con modale codice, ?jarvis-alarm=<entity_id>).
+    """
+    notification = build_notification(event)
+    if notification is None:
+        return None
+    toggle, title, message = notification
+    tag = _NOTIFICATIONS[event["type"]][3]
+    payload = {
+        "title": title,
+        "message": message,
+        "data": {
+            "channel": "Allarme",
+            "importance": "high",
+            "priority": "high",
+            "ttl": 0,
+            "tag": tag,
+            "clickAction": open_uri,
+            "actions": [{
+                "action": "URI",
+                "title": "🔓 APRI ALLARME",
+                "uri": open_uri,
+            }],
+        },
+    }
+    return toggle, payload
 
 
 class TransitionTracker:
@@ -93,10 +155,12 @@ class TransitionTracker:
 
     @staticmethod
     def _trigger_detail(state) -> str:
-        alarm_lines = [line.name for line in state.lines if line.alarm]
+        alarm_lines = [clean_display_name(line.name, f"Linea {line.number}")
+                       for line in state.lines if line.alarm]
         if alarm_lines:
             return "Linee in allarme: " + ", ".join(alarm_lines) + "."
-        armed = [part.name for part in state.partitions if part.armed]
+        armed = [clean_display_name(part.name, f"Partizione {part.number}")
+                 for part in state.partitions if part.armed]
         if armed:
             return "Partizioni inserite: " + ", ".join(armed) + "."
         return ""
@@ -121,10 +185,11 @@ class TransitionTracker:
         store[number] = value
         if previous is None or previous == value:
             return  # prima osservazione: baseline silenziosa
+        kind = "Partizione" if on_type.startswith("partition") else "Linea"
         events.append({
             "timestamp": timestamp,
             "type": on_type if value else off_type,
             "label": on_label if value else off_label,
-            "detail": name,
+            "detail": clean_display_name(name, f"{kind} {number}"),
             "number": number,
         })

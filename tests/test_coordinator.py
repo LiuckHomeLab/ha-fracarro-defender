@@ -77,6 +77,17 @@ module("homeassistant.config_entries", ConfigEntry=object)
 module("homeassistant.core", HomeAssistant=object)
 module("homeassistant.exceptions", HomeAssistantError=HomeAssistantError)
 module("homeassistant.helpers")
+class FakeRegistry:
+    def async_get_entity_id(self, domain, platform, unique_id):
+        assert (domain, platform) == ("alarm_control_panel",
+                                      "fracarro_defender")
+        assert unique_id == "entry1_allarme", unique_id
+        # Entity rinominata dall'utente: l'URI deve seguire il registry.
+        return "alarm_control_panel.allarme_casa"
+
+
+module("homeassistant.helpers.entity_registry",
+       async_get=lambda hass: FakeRegistry())
 module("homeassistant.helpers.aiohttp_client",
        async_get_clientsession=lambda hass: object())
 module("homeassistant.helpers.storage", Store=Store)
@@ -99,13 +110,17 @@ class FakeAuth:
 
 
 class FakeServices:
+    def __init__(self):
+        self.calls = []
+
     async def async_call(self, *args, **kwargs):
-        pass
+        self.calls.append((args, kwargs))
 
 
 class FakeHass:
-    auth = FakeAuth()
-    services = FakeServices()
+    def __init__(self):
+        self.auth = FakeAuth()
+        self.services = FakeServices()
 
     def async_create_task(self, coro):
         return asyncio.ensure_future(coro)
@@ -122,7 +137,7 @@ class FakeClient:
     async def async_set_line_exclusion(self, number, excluded):
         self.calls.append(("exclude", number, excluded))
 
-    async def async_get_memory_events(self, count=60):
+    async def async_get_memory_events(self, count=60, known_names=None):
         if self.memory_error:
             raise DefenderError("non supportato")
         return [{"timestamp": "2026-12-18T09:20:00", "label": "Allarme linea",
@@ -142,9 +157,10 @@ def make_coordinator(options):
     coordinator = DefenderCoordinator(FakeHass(), entry)
     coordinator.client = FakeClient()
     coordinator.data = types.SimpleNamespace(
-        partitions=[types.SimpleNamespace(number=1, armed=False),
-                    types.SimpleNamespace(number=2, armed=True)],
-        lines=[types.SimpleNamespace(number=5, excluded=False)],
+        partitions=[types.SimpleNamespace(number=1, armed=False, name="Casa"),
+                    types.SimpleNamespace(number=2, armed=True, name="Notte")],
+        lines=[types.SimpleNamespace(number=5, excluded=False, name="Garage")],
+        outputs=[],
         armed=False)
     return coordinator
 
@@ -226,6 +242,52 @@ async def main():
     assert perms["exclude_fallback_disarm"] is False
     assert make_coordinator({"disarm_users": ["d"]}).permissions[
         "exclude_fallback_disarm"] is True
+    # Notifica critica: payload completo inviato al servizio configurato,
+    # URI dal percorso opzioni + entity_id dal registry (rinominata).
+    # Nessuna chiamata a centrale/uscite: solo transizioni finte.
+    coord = make_coordinator({**opts, "notify_service": "notify.famiglia",
+                              "notify_open_path": "/dashboard-casa"})
+    panel = dict(panel_section_seen=True, panel_known=True,
+                 line_section_seen=True, alarm=False, faults={},
+                 partitions=[], lines=[])
+    coord._process_transitions(types.SimpleNamespace(**panel))  # baseline
+    assert coord.hass.services.calls == []
+    coord._process_transitions(types.SimpleNamespace(
+        **{**panel, "alarm": True,
+           "lines": [types.SimpleNamespace(number=4, alarm=True,
+                                           name="Ingresso")]}))
+    await asyncio.sleep(0)
+    assert len(coord.hass.services.calls) == 1, coord.hass.services.calls
+    args, kwargs = coord.hass.services.calls[0]
+    assert args[:2] == ("notify", "famiglia") and kwargs["blocking"]
+    payload = args[2]
+    uri = ("/dashboard-casa?jarvis-alarm="
+           "alarm_control_panel.allarme_casa")
+    assert payload["title"] == "🚨 Allarme scattato", payload
+    assert "Linee in allarme: Ingresso." in payload["message"], payload
+    assert payload["data"]["channel"] == "Allarme"
+    assert payload["data"]["importance"] == "high"
+    assert payload["data"]["priority"] == "high"
+    assert payload["data"]["ttl"] == 0
+    assert payload["data"]["tag"] == "fracarro-allarme-scattato"
+    assert payload["data"]["clickAction"] == uri
+    assert payload["data"]["actions"] == [
+        {"action": "URI", "title": "🔓 APRI ALLARME", "uri": uri}]
+    # Toggle spento per il tipo: nessuna notifica.
+    coord = make_coordinator({**opts, "notify_service": "famiglia",
+                              "notify_tamper": False})
+    coord._process_transitions(types.SimpleNamespace(**panel))
+    coord._process_transitions(types.SimpleNamespace(
+        **{**panel, "faults": {"tamper": True}}))
+    await asyncio.sleep(0)
+    assert coord.hass.services.calls == []
+    # Servizio vuoto: nessuna notifica anche su transizione reale.
+    coord = make_coordinator(opts)
+    coord._process_transitions(types.SimpleNamespace(**panel))
+    coord._process_transitions(types.SimpleNamespace(
+        **{**panel, "faults": {"fault": True}}))
+    await asyncio.sleep(0)
+    assert coord.hass.services.calls == []
 
 
 asyncio.run(main())

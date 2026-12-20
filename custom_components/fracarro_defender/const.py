@@ -4,7 +4,7 @@ import re
 DOMAIN = "fracarro_defender"
 # Allineata a manifest.json (verificato dai test): è la versione
 # dell'integrazione esposta nel device registry e negli attributi.
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 CONF_HOST = "host"
 CONF_PORT = "port"
 CONF_CODE = "code"
@@ -22,6 +22,13 @@ PANEL_EVENTS_DOWNLOAD = 60
 # Servizio notify per le notifiche critiche: vuoto = nessuna notifica.
 # Nessun default personale nel codice.
 CONF_NOTIFY_SERVICE = "notify_service"
+# Percorso dashboard da aprire al tocco/pulsante notifica critica
+# (es. "/dashboard-casa"): vuoto = dashboard predefinita HA. Il
+# parametro ?jarvis-alarm=<entity_id> viene aggiunto dall'integrazione
+# con l'entity_id reale del pannello totale (derivato dal registry,
+# nessun default personale nel codice).
+CONF_NOTIFY_OPEN_PATH = "notify_open_path"
+DEFAULT_NOTIFY_OPEN_PATH = "/lovelace/0"
 # Tipi di notifica critica attivabili singolarmente nelle opzioni.
 NOTIFY_TYPES = ("triggered", "tamper", "low_battery", "no_mains", "fault", "overload")
 DEFAULT_PORT = 50080
@@ -47,6 +54,45 @@ def normalize_notify_service(value):
     if not name or not re.fullmatch(r"[a-z0-9_]+", name):
         return None
     return name
+
+
+_UNREADABLE_RUN = re.compile(r"\?{2,}|\uFFFD+")
+
+
+def clean_display_name(value, fallback=""):
+    """Nome leggibile o fallback: mai sequenze di "?" non decodificate.
+
+    La centrale puo restituire nomi come "????????" (campo nome non
+    decodificato dal MOD-LAN): un nome senza caratteri alfanumerici,
+    o con sole sequenze di "?" / caratteri di sostituzione, non e un
+    nome e va sostituito dal fallback (es. "Linea 4") o omesso. Se
+    resta una parte leggibile, si tiene quella senza i "????".
+    Nessun nome viene inventato.
+    """
+    name = str(value or "").strip()
+    if not name:
+        return fallback
+    cleaned = _UNREADABLE_RUN.sub(" ", name)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -·|,;:")
+    if not any(ch.isalnum() for ch in cleaned):
+        return fallback
+    return cleaned
+
+
+def notify_open_uri(path, entity_id):
+    """URI di apertura notifica: percorso + ?jarvis-alarm=<entity_id>.
+
+    Percorso configurabile (vuoto/non valido = dashboard predefinita);
+    se contiene gia jarvis-alarm= viene usato com'e. Solo percorsi
+    interni HA (niente URL esterni o schemi).
+    """
+    uri = str(path or "").strip()
+    if not uri.startswith("/") or uri.startswith("//") or " " in uri:
+        uri = DEFAULT_NOTIFY_OPEN_PATH
+    if "jarvis-alarm=" in uri:
+        return uri
+    separator = "&" if "?" in uri else "?"
+    return f"{uri}{separator}jarvis-alarm={entity_id}"
 
 
 _ACTION_KEYS = {

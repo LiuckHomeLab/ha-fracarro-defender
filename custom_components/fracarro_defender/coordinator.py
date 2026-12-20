@@ -10,18 +10,19 @@ import time
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .alerts import TransitionTracker, build_notification
+from .alerts import TransitionTracker, build_notification_payload
 from .api import DefenderClient, DefenderError, PanelState
 from .const import (
     CONF_ARM_USERS, CONF_CODE, CONF_DISARM_USERS, CONF_EXCLUDE_USERS,
-    CONF_HOST, CONF_NOTIFY_SERVICE, CONF_PORT, DEFAULT_PORT, DOMAIN,
-    events_settings, is_authorized, normalize_notify_service,
-    notify_toggle_key,
+    CONF_HOST, CONF_NOTIFY_OPEN_PATH, CONF_NOTIFY_SERVICE, CONF_PORT,
+    DEFAULT_PORT, DOMAIN, events_settings, is_authorized,
+    normalize_notify_service, notify_open_uri, notify_toggle_key,
 )
 from .events import prune_events, sanitize_events
 
@@ -108,7 +109,8 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
         attributi del sensore, senza falsi eventi.
         """
         try:
-            events = await self.client.async_get_memory_events()
+            events = await self.client.async_get_memory_events(
+                known_names=self._known_names())
         except DefenderError as err:
             if self.panel_events_error is None:
                 _LOGGER.warning(
@@ -123,6 +125,18 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
         self.panel_events_fetched_at = dt_util.now().isoformat(
             timespec="seconds")
         self.async_update_listeners()
+
+    def _known_names(self) -> dict:
+        """Nomi reali correnti per mappare i nomi evento "????"."""
+        data = self.data
+        if data is None:
+            return {}
+        return {
+            "partition": {p.number: p.name for p in data.partitions},
+            "line": {line.number: line.name for line in data.lines},
+            "output": {o.number: o.name for o in data.outputs
+                       if o.number is not None},
+        }
 
     @staticmethod
     def _localize(timestamp):
@@ -163,21 +177,34 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
         service = normalize_notify_service(options.get(CONF_NOTIFY_SERVICE))
         if service is None:
             return  # servizio vuoto/non valido: nessuna notifica
+        open_uri = notify_open_uri(
+            options.get(CONF_NOTIFY_OPEN_PATH), self._panel_entity_id())
         for event in new_events:
-            notification = build_notification(event)
+            notification = build_notification_payload(event, open_uri)
             if notification is None:
                 continue
-            toggle, title, message = notification
+            toggle, payload = notification
             if not options.get(notify_toggle_key(toggle), True):
                 continue
             self.hass.async_create_task(
-                self._async_notify(service, title, message))
+                self._async_notify(service, payload))
 
-    async def _async_notify(self, service: str, title: str, message: str) -> None:
+    def _panel_entity_id(self) -> str:
+        """Entity_id reale del pannello totale, dal registry.
+
+        Derivato dall'unique_id dell'integrazione: segue eventuali
+        rinomine dell'utente. Ripiego: suggested_object_id.
+        """
+        registry = er.async_get(self.hass)
+        entity_id = registry.async_get_entity_id(
+            "alarm_control_panel", DOMAIN,
+            f"{self.entry.entry_id}_allarme")
+        return entity_id or "alarm_control_panel.fracarro_defender_allarme"
+
+    async def _async_notify(self, service: str, payload: dict) -> None:
         try:
             await self.hass.services.async_call(
-                "notify", service, {"title": title, "message": message},
-                blocking=True)
+                "notify", service, payload, blocking=True)
         except Exception:  # noqa: BLE001 - notifica mai bloccante per il poll
             _LOGGER.warning(
                 "Notifica allarme non inviata: servizio notify.%s "

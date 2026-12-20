@@ -1,0 +1,6 @@
+# Fracarro Defender 0.5.0
+
+- **Notifiche critiche complete** (parità con la vecchia automazione): per allarme scattato, tamper, batteria scarica, mancanza rete, guasto e sovraccarico, titoli e messaggi con l'ora dell'evento (linee in allarme per lo scattato), canale dedicato «Allarme», `importance`/`priority` high, `ttl: 0`, tag per tipo, pulsante **🔓 APRI ALLARME** e tocco sulla notifica che aprono la dashboard con `?jarvis-alarm=<entity_id>` e la modale codice già aperta.
+- **Percorso dashboard configurabile** nelle opzioni (vuoto = dashboard predefinita, nessun default personale nel codice); l'entity_id del pannello totale è derivato dal registry e segue le rinomine.
+- **Niente più «????»** negli eventi e nello stato: i nomi non decodificati dalla centrale vengono mappati sul nome reale noto per quel numero di linea/partizione, altrimenti ripiego numerato («Linea 4», «Partizione 1») o omissione del dettaglio. Nessun nome inventato; codice evento ignoto resta «Evento sconosciuto» col codice conservato.
+- Invariati: solo transizioni reali off→on tra stati noti, baseline silenziosa allo startup, stato ignoto mai falso disarmato, toggle per tipo, servizio notify configurabile (vuoto = nessuna notifica), uscite in sola lettura.

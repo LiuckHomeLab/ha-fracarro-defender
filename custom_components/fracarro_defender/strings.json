@@ -23,11 +23,12 @@
     "step": {
       "init": {
         "title": "Permessi comandi, notifiche critiche ed eventi",
-        "description": "Scegli chi puo armare, disarmare ed escludere/includere linee (nessuno selezionato = nessuno comanda; ogni comando richiede anche il codice allarme). Servizio notify per le notifiche critiche: vuoto = nessuna notifica. Eventi: numero massimo conservato e giorni di conservazione degli eventi osservati (0 = nessuna scadenza).",
+        "description": "Scegli chi puo armare, disarmare ed escludere/includere linee (nessuno selezionato = nessuno comanda; ogni comando richiede anche il codice allarme). Servizio notify per le notifiche critiche: vuoto = nessuna notifica. Eventi: numero massimo conservato e giorni di conservazione degli eventi osservati (0 = nessuna scadenza). Percorso dashboard da aprire al tocco o col pulsante della notifica critica (es. /dashboard-casa; vuoto = dashboard predefinita): la modale codice si apre da sola.",
         "data": {
           "arm_users": "Puo armare",
           "disarm_users": "Puo disarmare",
           "notify_service": "Servizio notify (vuoto = nessuna notifica)",
+          "notify_open_path": "Percorso dashboard notifica (vuoto = predefinita)",
           "notify_triggered": "Notifica: allarme scattato",
           "notify_tamper": "Notifica: tamper",
           "notify_low_battery": "Notifica: batteria scarica",

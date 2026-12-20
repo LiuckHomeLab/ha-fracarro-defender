@@ -16,7 +16,8 @@ from typing import Any
 import aiohttp
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from .const import AES_IV, AES_KEY, PANEL_EVENTS_DOWNLOAD
+from .const import (AES_IV, AES_KEY, PANEL_EVENTS_DOWNLOAD,
+                    clean_display_name)
 from .events import parse_memory_events
 
 
@@ -389,7 +390,9 @@ def parse_state(text: str, auth_key: str | bytes = "") -> PanelState:
                 if num in seen_parts:
                     continue
                 seen_parts.add(num)
-                name = part_el.get("name") or part_el.get("NAME") or _child_text(part_el, "NAME") or f"Partizione {num}"
+                name = clean_display_name(
+                    part_el.get("name") or part_el.get("NAME")
+                    or _child_text(part_el, "NAME"), f"Partizione {num}")
                 # Presenza nella lista = inserita (logica app).
                 state.partitions.append(Partition(num, name, armed=True))
         elif panel_section.text and panel_section.text.strip():
@@ -410,7 +413,9 @@ def parse_state(text: str, auth_key: str | bytes = "") -> PanelState:
             if num in seen_lines:
                 continue
             seen_lines.add(num)
-            name = _child_text(line_el, "NAME") or line_el.get("NAME") or line_el.get("name") or f"Linea {num}"
+            name = clean_display_name(
+                _child_text(line_el, "NAME") or line_el.get("NAME")
+                or line_el.get("name"), f"Linea {num}")
             statuses = [
                 _decoded(child.text or "", auth_key, time).upper()
                 for child in line_el.iter()
@@ -445,8 +450,9 @@ def parse_state(text: str, auth_key: str | bytes = "") -> PanelState:
             status = _decoded(status_el.text or "", auth_key, time).upper() if status_el is not None else ""
             # Nome/tipo/manuale: solo se esposti (figli o attributi),
             # mai dedotti dal numero. Sola lettura: nessun comando.
-            name = (_child_text(out_el, "NAME") or out_el.get("NAME")
-                    or out_el.get("name") or "")
+            name = clean_display_name(
+                _child_text(out_el, "NAME") or out_el.get("NAME")
+                or out_el.get("name"))
             out_type = (_child_text(out_el, "TYPE") or _child_text(out_el, "MODE")
                         or out_el.get("TYPE") or out_el.get("MODE") or "")
             manual_text = _child_text(out_el, "MANUAL") or out_el.get("MANUAL") or ""
@@ -461,12 +467,14 @@ def parse_state(text: str, auth_key: str | bytes = "") -> PanelState:
             tag = el.tag.upper()
             if tag in {"PARTITION", "PART", "AREA"} and (el.get("STATUS") or el.get("NUMBER")):
                 num = int(el.get("NUMBER") or el.get("ID") or len(state.partitions) + 1)
-                name = el.get("name") or el.get("NAME") or f"Partizione {num}"
+                name = clean_display_name(
+                    el.get("name") or el.get("NAME"), f"Partizione {num}")
                 st = (el.get("STATUS") or el.text or "").upper()
                 state.partitions.append(Partition(num, name, "ARM" in st and "UNARM" not in st, "ALARM" in st))
             elif tag in {"LINE", "INPUT", "ZONE"} and (el.get("LINE_STATUS") or el.get("STATUS") or el.get("NUMBER")):
                 num = int(el.get("NUMBER") or el.get("ID") or len(state.lines) + 1)
-                name = el.get("NAME") or el.get("name") or f"Linea {num}"
+                name = clean_display_name(
+                    el.get("NAME") or el.get("name"), f"Linea {num}")
                 st = (el.get("LINE_STATUS") or el.get("STATUS") or el.text or "").upper()
                 state.lines.append(Line(num, name, "OPEN" in st, "EXCLUDED" in st,
                                         "ARMED" in st and "UNARMED" not in st,
@@ -497,7 +505,9 @@ def _parse_json(data: Any, state: PanelState) -> None:
                         if "ARMED" in part:
                             armed = _truthy(part.get("ARMED"))
                         state.partitions.append(Partition(
-                            num, str(part.get("NAME", f"Partizione {num}")), armed, "ALARM" in st))
+                            num, clean_display_name(
+                                part.get("NAME"), f"Partizione {num}"),
+                            armed, "ALARM" in st))
             if isinstance(keys.get("LINE"), list):
                 state.line_section_seen = True
                 for ln in keys["LINE"]:
@@ -507,7 +517,8 @@ def _parse_json(data: Any, state: PanelState) -> None:
                         st = " | ".join(raw) if isinstance(raw, list) else str(raw)
                         st = st.upper()
                         state.lines.append(Line(
-                            num, str(ln.get("NAME", f"Linea {num}")),
+                            num, clean_display_name(
+                                ln.get("NAME"), f"Linea {num}"),
                             "OPEN" in st, "EXCLUDED" in st or "BYPASS" in st,
                             "ARMED" in st and "UNARMED" not in st,
                             "BYPASS" in st, "ALARM" in st))
@@ -524,7 +535,7 @@ def _parse_json(data: Any, state: PanelState) -> None:
                     number = item.get("NUMBER")
                     state.outputs.append(Output(
                         number=int(number) if number is not None else None,
-                        name=str(item.get("NAME", "") or ""),
+                        name=clean_display_name(item.get("NAME")),
                         status=status, active=_output_active(status),
                         type=out_type,
                         manual=_output_manual(out_type, str(item.get("MANUAL", "") or ""))))
@@ -583,7 +594,8 @@ class DefenderClient:
             for child in part_arm.iter():
                 if child.tag.upper() == "PART_ID" and (child.text or "").strip():
                     num = (child.text or "").strip()
-                    name = child.get("name") or f"Partizione {num}"
+                    name = clean_display_name(
+                        child.get("name"), f"Partizione {num}")
                     parts.append(f"{num}:{name}")
         if parts:
             self.info["_partitions"] = "|".join(parts)
@@ -653,7 +665,9 @@ class DefenderClient:
                 num_text, _, name = item.partition(":")
                 num = int(num_text)
                 part = armed.get(num)
-                merged.append(Partition(num, name or f"Partizione {num}", armed=part is not None,
+                merged.append(Partition(
+                num, clean_display_name(name, f"Partizione {num}"),
+                armed=part is not None,
                                         alarm=part.alarm if part else False))
             # Partizioni inserite non dichiarate in s_connect: tienile.
             merged.extend(part for num, part in armed.items() if num not in {p.number for p in merged})
@@ -707,7 +721,8 @@ class DefenderClient:
         self._check_st_code(text)
 
     async def async_get_memory_events(
-            self, count: int = PANEL_EVENTS_DOWNLOAD) -> list[dict]:
+            self, count: int = PANEL_EVENTS_DOWNLOAD,
+            known_names=None) -> list[dict]:
         """s_mem_ev come l'app (LoadEvent): ultimi eventi, 1 = piu recente.
 
         Sola lettura. Parametri: code/session cifrati con rnd,
@@ -724,7 +739,7 @@ class DefenderClient:
             "event_num": str(count),
         })
         try:
-            return parse_memory_events(text)
+            return parse_memory_events(text, known_names)
         except ET.ParseError as err:
             raise DefenderError(f"s_mem_ev: risposta non XML ({err})") from err
 

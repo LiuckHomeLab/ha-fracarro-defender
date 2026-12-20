@@ -29,6 +29,8 @@ import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
+from .const import clean_display_name
+
 # Etichette eventi dai locales it dell'app iDefender (abbreviazioni
 # sciolte solo dove inequivocabili).
 EVENT_LABELS = {
@@ -189,15 +191,52 @@ def _event_label(code, subcode, data_text, module_name):
     if code == "EVC_PERDITA_DATA" and subcode not in ("", "0", None):
         return EVENT_LABELS["EVC_RIPRISTINO_DATA"]
     if code == "EVM_MEMORIA_EVENTI_MPE" and data_text and module_name:
-        return module_name
+        # Nome modulo non decodificato ("????"): etichetta generica,
+        # mai i punti interrogativi ne un nome inventato.
+        return clean_display_name(module_name, EVENT_LABELS[code])
     return EVENT_LABELS.get(code) or "Evento sconosciuto"
 
 
-def _event_detail(type_el, code):
+_DETAIL_KINDS = {"PARTITION": ("partition", "Partizione"),
+                 "LINE": ("line", "Linea"),
+                 "OUTPUT": ("output", "Uscita")}
+
+
+def _element_number(el):
+    """Numero da figlio NUMBER o attributo, o None."""
+    if el is None:
+        return None
+    text = _text(el, "NUMBER") or el.get("NUMBER") or el.get("ID") or ""
+    try:
+        return int(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _detail_name(el, tag, known_names):
+    """Nome leggibile per partizione/linea/uscita di un evento.
+
+    Nome reale se decodificato; se e "????" (non decodificato) si
+    mappa sul nome noto dello stato corrente quando l'evento porta
+    il numero, altrimenti ripiego numerato ("Partizione 1"); senza
+    numero il dettaglio si omette. Mai "????", mai nomi inventati.
+    """
+    name = clean_display_name(_text(el, "NAME"))
+    if name:
+        return name
+    number = _element_number(el)
+    if number is None:
+        return ""
+    key, kind = _DETAIL_KINDS[tag]
+    known = clean_display_name((known_names or {}).get(key, {}).get(number))
+    return known or f"{kind} {number}"
+
+
+def _event_detail(type_el, code, known_names=None):
     parts = []
     module = _child(type_el, "MODULE")
     module_number = _text(module, "NUMBER")
-    module_name = _text(module, "NAME")
+    module_name = clean_display_name(_text(module, "NAME"))
     # App: nome modulo omesso se numero 29 (centrale stessa).
     if module_name and module_number != "29":
         parts.append(module_name)
@@ -206,11 +245,13 @@ def _event_detail(type_el, code):
         for tag in ("PARTITION", "LINE", "OUTPUT"):
             for item in user.iter():
                 if item.tag.upper() == tag:
-                    name = _text(item, "NAME")
+                    name = _detail_name(item, tag, known_names)
                     if name and name not in parts:
                         parts.append(name)
     else:
-        line_name = _text(_child(type_el, "LINE"), "NAME")
+        line_el = _child(type_el, "LINE")
+        line_name = _detail_name(line_el, "LINE", known_names) \
+            if line_el is not None else ""
         if line_name and line_name not in parts:
             parts.append(line_name)
     source = _SOURCE_LABELS.get(_text(type_el, "SOURCE").upper())
@@ -227,9 +268,12 @@ def _event_detail(type_el, code):
     return " - ".join(parts)
 
 
-def parse_memory_events(text):
+def parse_memory_events(text, known_names=None):
     """Eventi s_mem_ev, piu recente prima (NUMBER crescente).
 
+    known_names: {"partition"/"line"/"output": {numero: nome}} dallo
+    stato corrente, per mappare i nomi evento non decodificati
+    ("????") sul nome reale quando l'evento porta il numero.
     Solleva ValueError su XML malformato; nessun MEMORY_EVENT = [].
     Nessun campo credenziale/codice utente viene esposto: CODE e il
     codice *evento* del protocollo, non il codice allarme.
@@ -264,7 +308,7 @@ def parse_memory_events(text):
             "code": code or None,
             "subcode": subcode or None,
             "label": _event_label(code, subcode, data_text, module_name),
-            "detail": _event_detail(type_el, code),
+            "detail": _event_detail(type_el, code, known_names),
             "number": number,
             "is_alarm": code in _ALARM_CODES,
             "source": "panel",
@@ -300,6 +344,16 @@ def sanitize_events(raw):
             continue
         event = {key: item[key] for key in _EVENT_FIELDS
                  if key in item and isinstance(item[key], (str, int, bool))}
+        # Nomi non decodificati gia persistiti ("????"): ripuliti in
+        # lettura, con ripiego numerato se il numero e noto.
+        number = event.get("number")
+        kind = ("Partizione" if str(event.get("type", "")).startswith(
+            "partition") else "Linea")
+        fallback = f"{kind} {number}" if isinstance(number, int) else ""
+        event["label"] = clean_display_name(
+            event.get("label"), "Evento sconosciuto")
+        if isinstance(event.get("detail"), str):
+            event["detail"] = clean_display_name(event["detail"], fallback)
         event.setdefault("source", "observed")
         clean.append(event)
     return clean

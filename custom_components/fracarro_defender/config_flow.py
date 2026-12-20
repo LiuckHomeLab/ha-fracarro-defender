@@ -10,7 +10,8 @@ from homeassistant.helpers.selector import (BooleanSelector, NumberSelector, Num
 from .api import DefenderAuthError, DefenderClient, DefenderError
 from .const import (CONF_ARM_USERS, CONF_CODE, CONF_DISARM_USERS,
                     CONF_EVENTS_MAX, CONF_EVENTS_RETENTION_DAYS,
-                    CONF_EXCLUDE_USERS, CONF_HOST, CONF_NOTIFY_SERVICE,
+                    CONF_EXCLUDE_USERS, CONF_HOST, CONF_NOTIFY_OPEN_PATH,
+                    CONF_NOTIFY_SERVICE,
                     CONF_PORT, DEFAULT_PORT, DOMAIN,
                     NOTIFY_TYPES, events_settings, notify_toggle_key)
 class DefenderConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -60,6 +61,9 @@ class DefenderOptionsFlow(config_entries.OptionsFlow):
                 CONF_DISARM_USERS: list(user_input.get(CONF_DISARM_USERS) or []),
                 CONF_EXCLUDE_USERS: list(user_input.get(CONF_EXCLUDE_USERS) or []),
                 CONF_NOTIFY_SERVICE: str(user_input.get(CONF_NOTIFY_SERVICE) or "").strip(),
+                # Vuoto = dashboard predefinita: cancellarlo lo ripristina.
+                CONF_NOTIFY_OPEN_PATH: str(
+                    user_input.get(CONF_NOTIFY_OPEN_PATH) or "").strip(),
                 CONF_EVENTS_MAX: max_count,
                 CONF_EVENTS_RETENTION_DAYS: retention,
             }
@@ -91,6 +95,8 @@ class DefenderOptionsFlow(config_entries.OptionsFlow):
                 NumberSelectorConfig(min=0, max=3650, step=1, mode="box")),
             vol.Optional(CONF_NOTIFY_SERVICE,
                          default=str(current.get(CONF_NOTIFY_SERVICE) or "")): TextSelector(),
+            vol.Optional(CONF_NOTIFY_OPEN_PATH,
+                         default=str(current.get(CONF_NOTIFY_OPEN_PATH) or "")): TextSelector(),
         }
         for notify_type in NOTIFY_TYPES:
             key = notify_toggle_key(notify_type)

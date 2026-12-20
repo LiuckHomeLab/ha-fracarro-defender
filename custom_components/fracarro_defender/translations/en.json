@@ -23,11 +23,12 @@
     "step": {
       "init": {
         "title": "Command permissions, critical notifications and events",
-        "description": "Pick who may arm, disarm and exclude/include lines (nobody selected = nobody can command; every command also requires the alarm code). Notify service for critical notifications: empty = no notifications. Events: maximum kept and retention days for observed events (0 = no expiry).",
+        "description": "Pick who may arm, disarm and exclude/include lines (nobody selected = nobody can command; every command also requires the alarm code). Notify service for critical notifications: empty = no notifications. Events: maximum kept and retention days for observed events (0 = no expiry). Dashboard path opened by tapping the critical notification or its button (e.g. /dashboard-home; empty = default dashboard): the code modal opens by itself.",
         "data": {
           "arm_users": "Can arm",
           "disarm_users": "Can disarm",
           "notify_service": "Notify service (empty = no notifications)",
+          "notify_open_path": "Notification dashboard path (empty = default)",
           "notify_triggered": "Notify: alarm triggered",
           "notify_tamper": "Notify: tamper",
           "notify_low_battery": "Notify: low battery",
