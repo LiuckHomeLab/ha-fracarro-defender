@@ -37,6 +37,10 @@ class DefenderPanel(DefenderEntity, AlarmControlPanelEntity):
             return None
         if data.alarm:
             return AlarmControlPanelState.TRIGGERED
+        if self._number is None and data.entry_time:
+            return AlarmControlPanelState.PENDING
+        if self._number is None and data.exit_time and not data.armed:
+            return AlarmControlPanelState.ARMING
         if self._number is not None:
             part = next((p for p in data.partitions if p.number == self._number), None)
             return AlarmControlPanelState.ARMED_AWAY if part and part.armed else AlarmControlPanelState.DISARMED

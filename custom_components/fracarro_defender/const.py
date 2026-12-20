@@ -4,7 +4,7 @@ import re
 DOMAIN = "fracarro_defender"
 # Allineata a manifest.json (verificato dai test): è la versione
 # dell'integrazione esposta nel device registry e negli attributi.
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 CONF_HOST = "host"
 CONF_PORT = "port"
 CONF_CODE = "code"
@@ -61,7 +61,7 @@ def is_authorized(options, user_id, is_admin, action):
 
     Liste esplicite nelle opzioni; se mai configurate, solo
     amministratori. Nessun utente (automazioni/API senza contesto) =
-    no. Migrazione: opzioni salvate prima della 0.4.0 non hanno la
+    no. Migrazione: opzioni salvate prima della 0.4.1 non hanno la
     lista esclusione: finche non vengono risalvate vale la lista
     disinserimento (escludere una linea indebolisce la protezione
     come disinserire), o gli amministratori se nemmeno quella esiste.

@@ -4,7 +4,7 @@ sys.modules.setdefault("aiohttp", types.ModuleType("aiohttp"))
 pkg=types.ModuleType("fracarro_defender")
 pkg.__path__=[str(pathlib.Path(__file__).parents[1]/"custom_components/fracarro_defender")]
 sys.modules["fracarro_defender"]=pkg
-from fracarro_defender.api import crypt, parse_state
+from fracarro_defender.api import PanelState, Partition, crypt, merge_partial_state, parse_state
 from fracarro_defender.const import is_authorized
 
 # Formato XML locale reale (app iDefender): campi cifrati con
@@ -86,3 +86,17 @@ assert not s.panel_section_seen and s.panel_on is None and not s.panel_known, s
 assert parse_state(xml_off, auth).panel_known
 assert parse_state(xml, auth).panel_known
 print("panel known ok")
+
+
+# Regressione 20/12/2026: sezione centrale presente ma ambigua dopo uno
+# stato noto non deve diventare unknown (perdeva la notifica di armamento).
+last = PanelState(panel_section_seen=True, panel_on=False,
+                  partitions=[Partition(1, "Casa", armed=False)])
+ambiguous = PanelState(panel_section_seen=True, panel_on=None,
+                       faults={"tamper": True})
+merged = merge_partial_state(ambiguous, last)
+assert merged.panel_known and merged.panel_on is False
+assert merged.partitions[0].armed is False and merged.faults["tamper"]
+# EXIT TIME e uno stato noto anche senza partizioni gia inserite.
+assert PanelState(panel_section_seen=True, exit_time=True).panel_known
+print("ambiguous poll ok")

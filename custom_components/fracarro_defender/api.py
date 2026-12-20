@@ -152,7 +152,9 @@ class PanelState:
         inserite.
         """
         return self.panel_section_seen and (
-            self.panel_on is not None or any(p.armed for p in self.partitions))
+            self.panel_on is not None
+            or any(p.armed for p in self.partitions)
+            or self.alarm_condition or self.entry_time or self.exit_time)
 
     @property
     def armed(self) -> bool:
@@ -167,6 +169,35 @@ class PanelState:
     @property
     def alarm(self) -> bool:
         return self.alarm_condition or any(p.alarm for p in self.partitions) or any(l.alarm for l in self.lines)
+
+
+def merge_partial_state(state: PanelState, last: PanelState | None) -> PanelState:
+    """Merge a partial/ambiguous poll into the last known panel state.
+
+    A panel section can be present yet ambiguous (no ON/OFF, no armed
+    partition and no recognised transient): publishing it would flip a
+    known disarmed/armed panel to unknown, and the next valid poll would
+    look like a transition that notification guards may discard. Keep
+    the last known panel fields in that case, while retaining fresh
+    lines/outputs and any newly reported fault/alarm flags.
+    """
+    if last is None:
+        return state
+    if not state.panel_known and last.panel_known:
+        new_faults = dict(state.faults)
+        state.partitions = list(last.partitions)
+        state.raw_status = last.raw_status
+        state.panel_on = last.panel_on
+        state.alarm_condition = last.alarm_condition or state.alarm_condition
+        state.entry_time = last.entry_time
+        state.exit_time = last.exit_time
+        state.faults = {**last.faults, **{k: True for k, v in new_faults.items() if v}}
+        state.panel_section_seen = True
+    if not state.line_section_seen:
+        state.lines = list(last.lines)
+    if not state.output_section_seen:
+        state.outputs = list(last.outputs)
+    return state
 
 
 FAULT_KEYS = {
@@ -582,8 +613,9 @@ class DefenderClient:
         # così le entità restano non disponibili invece di mentire.
         for attempt in range(4):
             state = await self._async_fetch_state()
-            if self._last_state is not None or state.panel_known:
+            if state.panel_known:
                 self._last_state = state
+            if self._last_state is not None:
                 return state
             if attempt < 3:
                 self.prefer_panel_state()
@@ -607,20 +639,8 @@ class DefenderClient:
             "getall_pty": priority,
         })
         state = parse_state(text, auth_key)
-        # Poll parziali: una sezione assente conserva l'ultimo valore noto.
-        if self._last_state is not None:
-            if not state.panel_section_seen:
-                state.partitions = self._last_state.partitions
-                state.raw_status = self._last_state.raw_status
-                state.panel_on = self._last_state.panel_on
-                state.alarm_condition = self._last_state.alarm_condition
-                state.entry_time = self._last_state.entry_time
-                state.exit_time = self._last_state.exit_time
-                state.faults = self._last_state.faults
-            if not state.line_section_seen:
-                state.lines = self._last_state.lines
-            if not state.output_section_seen:
-                state.outputs = self._last_state.outputs
+        # Poll parziali/ambigui: conserva l'ultimo stato centrale noto.
+        state = merge_partial_state(state, self._last_state)
         state.panel_type = state.panel_type or self.info.get("PANEL_TYPE", "")
         state.panel_version = state.panel_version or self.info.get("PANEL_VERSION", "")
         state.modlan_version = state.modlan_version or self.info.get("MOD_LAN_VERSION", "")
