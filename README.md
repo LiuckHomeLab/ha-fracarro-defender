@@ -1,5 +1,7 @@
 # Fracarro Defender per Home Assistant
 
+![Fracarro Defender](custom_components/fracarro_defender/brand/logo.png)
+
 Integrazione locale per centrali Fracarro Defender con modulo MOD-LAN, protocollo iDefender ricostruito dall'app.
 
 ![Esempio](docs/esempio.svg)
