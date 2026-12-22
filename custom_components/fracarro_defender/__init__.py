@@ -11,6 +11,7 @@ from homeassistant.helpers import config_validation as cv
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import DefenderCoordinator
+from .websocket import async_register_websocket
 
 CONFIG_SCHEMA = vol.Schema({DOMAIN: vol.Schema({})}, extra=vol.ALLOW_EXTRA)
 
@@ -45,6 +46,7 @@ def _coordinator(hass: HomeAssistant, call: ServiceCall) -> DefenderCoordinator:
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    async_register_websocket(hass)
     async def _arm_partition(call: ServiceCall) -> None:
         await _coordinator(hass, call).async_command(
             True, call.data["code"], call.context.user_id,
@@ -82,6 +84,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_load_events()
     await coordinator.async_config_entry_first_refresh()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    for unsub in coordinator.async_register_fingerprint_listeners():
+        entry.async_on_unload(unsub)
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(
         entry, [Platform(p) for p in PLATFORMS])

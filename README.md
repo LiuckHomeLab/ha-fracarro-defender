@@ -124,3 +124,14 @@ viene inventato.
 ## Licenza
 
 MIT — vedi [LICENSE](LICENSE). Progetto non affiliato a Fracarro.
+
+
+## Conferma con impronta (Habix Confirm)
+
+Se è installata **Habix Confirm** e il telefono dell'utente è abbinato, la
+card allarme Habix mostra un pulsante con icona impronta nel tastierino:
+la conferma biometrica autorizza inserimento/disinserimento, eseguiti lato
+Home Assistant con il codice custodito nella configurazione (il codice non
+va mai sul telefono). Permessi di inserimento/disinserimento restano
+verificati lato server; il codice nel tastierino resta sempre disponibile
+come alternativa.

@@ -121,6 +121,7 @@ class FakeHass:
     def __init__(self):
         self.auth = FakeAuth()
         self.services = FakeServices()
+        self.data = {}
 
     def async_create_task(self, coro):
         return asyncio.ensure_future(coro)
@@ -288,6 +289,50 @@ async def main():
         **{**panel, "faults": {"fault": True}}))
     await asyncio.sleep(0)
     assert coord.hass.services.calls == []
+
+
+    # Impronta Habix Confirm: permessi lato server, esecuzione solo
+    # dopo conferma, codice mai nella sfida, monouso.
+    coord = make_coordinator(opts)
+    await expect_error(coord.async_fingerprint_start(False, "d"),
+                       "Habix Confirm non installata")
+    challenges = []
+    class FakeConfirm:
+        def create_challenge(self, **kw):
+            challenges.append(kw)
+            return {"challenge_id": "ch1"} if kw["user_id"] == "d" else None
+    coord.hass.data["habix_confirm"] = FakeConfirm()
+    await expect_error(coord.async_fingerprint_start(False, "a"),
+                       "non autorizzato")
+    started = await coord.async_fingerprint_start(False, "d", partition=2)
+    assert started["challenge_id"] == "ch1"
+    assert challenges[-1]["action_id"] == "fracarro_defender.disarm"
+    assert "1234" not in str(challenges[-1])
+    ref = started["ref"]
+    assert (await coord.async_fingerprint_result("d", ref))["state"] == "pending"
+    event = types.SimpleNamespace(
+        event_type="habix_confirm_confirmed",
+        data={"action_id": "fracarro_defender.disarm", "user_id": "d",
+              "data": {"ref": ref, "entry_id": "entry1", "partition": 2}})
+    coord._on_confirm_event(event)
+    coord._on_confirm_event(event)  # replay: ignorato
+    for _ in range(100):
+        if coord._fingerprint_pending.get(ref, {}).get("state") == "done":
+            break
+        await asyncio.sleep(0.1)
+    assert coord.client.calls == [("command", False, 2)], coord.client.calls
+    assert (await coord.async_fingerprint_result("d", ref))["state"] == "done"
+    # Rifiuto: nessun comando.
+    coord.client.calls.clear()
+    started = await coord.async_fingerprint_start(False, "d", partition=2)
+    coord._on_confirm_event(types.SimpleNamespace(
+        event_type="habix_confirm_denied",
+        data={"action_id": "fracarro_defender.disarm", "user_id": "d",
+              "data": {"ref": started["ref"], "entry_id": "entry1"}}))
+    await asyncio.sleep(0.05)
+    assert coord.client.calls == []
+    assert (await coord.async_fingerprint_result(
+        "d", started["ref"]))["state"] == "denied"
 
 
 asyncio.run(main())

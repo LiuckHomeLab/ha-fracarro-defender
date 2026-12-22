@@ -4,7 +4,7 @@ import re
 DOMAIN = "fracarro_defender"
 # Allineata a manifest.json (verificato dai test): è la versione
 # dell'integrazione esposta nel device registry e negli attributi.
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 CONF_HOST = "host"
 CONF_PORT = "port"
 CONF_CODE = "code"

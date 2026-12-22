@@ -5,6 +5,7 @@ import asyncio
 from datetime import timedelta
 import hmac
 import logging
+import secrets
 import time
 
 from homeassistant.config_entries import ConfigEntry
@@ -39,6 +40,7 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
         self.entry = entry
         self._failed = 0
         self._locked_until = 0.0
+        self._fingerprint_pending: dict = {}
         self._tracker = TransitionTracker()
         # Eventi osservati da HA (cronologici), persistiti nello Store
         # locale: sopravvivono al riavvio, cap/retention da opzioni.
@@ -266,6 +268,109 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
             raise HomeAssistantError(f"Comando allarme fallito: {err}") from err
         await self._async_refresh_after_command(armed, partition)
         self._maybe_fetch_panel_events(force=True)
+
+    # --- conferma con impronta (Habix Confirm, opzionale) -----------
+    # Il codice allarme resta solo in HA: la sfida firmata con
+    # l'impronta autorizza il comando, che viene eseguito lato server
+    # con il codice custodito nella configurazione. Permessi arm/
+    # disarm verificati sia alla richiesta sia all'esecuzione.
+    def async_register_fingerprint_listeners(self):
+        return [
+            self.hass.bus.async_listen(
+                "habix_confirm_confirmed", self._on_confirm_event),
+            self.hass.bus.async_listen(
+                "habix_confirm_denied", self._on_confirm_event),
+        ]
+
+    async def async_fingerprint_start(self, armed: bool,
+                                      user_id: str | None,
+                                      partition: int | None = None) -> dict:
+        user = await self.hass.auth.async_get_user(user_id) if user_id else None
+        if not is_authorized(self.entry.options, user_id,
+                             bool(user and user.is_admin),
+                             "arm" if armed else "disarm"):
+            raise HomeAssistantError(
+                "Utente non autorizzato a comandare l'allarme")
+        if partition is not None and self.data is not None \
+                and self.data.partitions and not any(
+                    p.number == partition for p in self.data.partitions):
+            raise HomeAssistantError(f"Partizione {partition} non nota")
+        manager = self.hass.data.get("habix_confirm")
+        if manager is None:
+            raise HomeAssistantError(
+                "Habix Confirm non installata: usa il codice")
+        ref = secrets.token_hex(16)
+        challenge = manager.create_challenge(
+            action_id="fracarro_defender.arm" if armed
+            else "fracarro_defender.disarm",
+            title="Arma l'allarme" if armed else "Disarma l'allarme",
+            description=("Conferma con l'impronta per armare l'allarme."
+                         if armed else
+                         "Conferma con l'impronta per disarmare l'allarme."),
+            data={"ref": ref, "entry_id": self.entry.entry_id,
+                  "partition": partition},
+            user_id=user_id)
+        if challenge is None:
+            raise HomeAssistantError(
+                "Nessun telefono Habix Confirm abbinato al tuo utente: "
+                "usa il codice o abbina il telefono in Habix Confirm")
+        self._fingerprint_pending = {
+            k: v for k, v in self._fingerprint_pending.items()
+            if v["expires"] > time.time()}
+        self._fingerprint_pending[ref] = {
+            "user_id": user_id, "armed": armed, "partition": partition,
+            "state": "pending", "error": None,
+            "expires": time.time() + 90}
+        return {"ok": True, "ref": ref,
+                "challenge_id": challenge["challenge_id"]}
+
+    def _on_confirm_event(self, event) -> None:
+        data = event.data or {}
+        if data.get("action_id") not in (
+                "fracarro_defender.arm", "fracarro_defender.disarm"):
+            return
+        payload = data.get("data") or {}
+        if payload.get("entry_id") != self.entry.entry_id:
+            return
+        ref = payload.get("ref") or ""
+        pending = self._fingerprint_pending.get(ref)
+        if not pending or pending["user_id"] != data.get("user_id"):
+            return
+        if pending["state"] != "pending":
+            return  # monouso: gia in esecuzione/chiusa
+        if event.event_type != "habix_confirm_confirmed":
+            pending["state"] = "denied"
+            pending["expires"] = time.time() + 60
+            return
+        pending["state"] = "executing"
+        pending["expires"] = time.time() + 120
+        self.hass.async_create_task(
+            self._async_fingerprint_execute(ref, pending))
+
+    async def _async_fingerprint_execute(self, ref, pending) -> None:
+        try:
+            # Codice custodito in HA, mai sul telefono; permessi e
+            # codice riverificati da async_command.
+            await self.async_command(
+                pending["armed"], self.entry.data[CONF_CODE],
+                pending["user_id"], pending["partition"])
+        except HomeAssistantError as err:
+            pending["state"] = "error"
+            pending["error"] = str(err)
+        else:
+            pending["state"] = "done"
+        pending["expires"] = time.time() + 60
+
+    async def async_fingerprint_result(self, user_id, ref) -> dict:
+        pending = self._fingerprint_pending.get(ref or "")
+        if (not pending or pending["user_id"] != user_id
+                or pending["expires"] < time.time()):
+            self._fingerprint_pending.pop(ref or "", None)
+            return {"state": "expired"}
+        state = pending["state"]
+        if state in ("denied", "done", "error"):
+            self._fingerprint_pending.pop(ref, None)
+        return {"state": state, "error": pending.get("error")}
 
     async def async_set_line_exclusion(self, number: int, excluded: bool,
                                        code: str | None,
