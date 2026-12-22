@@ -9,7 +9,7 @@ import secrets
 import time
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -324,7 +324,11 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
         return {"ok": True, "ref": ref,
                 "challenge_id": challenge["challenge_id"]}
 
+    @callback
     def _on_confirm_event(self, event) -> None:
+        # @callback obbligatorio: senza, HA esegue il listener in un
+        # thread executor e async_create_task viene rifiutato
+        # (thread-safety), quindi il comando non parte mai.
         data = event.data or {}
         if data.get("action_id") not in (
                 "fracarro_defender.arm", "fracarro_defender.disarm"):

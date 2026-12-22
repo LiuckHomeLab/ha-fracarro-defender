@@ -74,7 +74,12 @@ dt_util = types.SimpleNamespace(
     DEFAULT_TIME_ZONE=timezone.utc,
 )
 module("homeassistant.config_entries", ConfigEntry=object)
-module("homeassistant.core", HomeAssistant=object)
+def _callback(func):
+    func._hass_callback = True
+    return func
+
+
+module("homeassistant.core", HomeAssistant=object, callback=_callback)
 module("homeassistant.exceptions", HomeAssistantError=HomeAssistantError)
 module("homeassistant.helpers")
 class FakeRegistry:
@@ -314,6 +319,10 @@ async def main():
         event_type="habix_confirm_confirmed",
         data={"action_id": "fracarro_defender.disarm", "user_id": "d",
               "data": {"ref": ref, "entry_id": "entry1", "partition": 2}})
+    # Il listener deve essere @callback: senza, HA lo esegue in un
+    # thread executor e async_create_task viene rifiutato.
+    assert getattr(DefenderCoordinator._on_confirm_event,
+                   "_hass_callback", False)
     coord._on_confirm_event(event)
     coord._on_confirm_event(event)  # replay: ignorato
     for _ in range(100):
