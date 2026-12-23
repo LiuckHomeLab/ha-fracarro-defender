@@ -269,6 +269,30 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
         await self._async_refresh_after_command(armed, partition)
         self._maybe_fetch_panel_events(force=True)
 
+    async def async_confirmed_command(self, armed: bool,
+                                      user_id: str | None,
+                                      partition: int | None = None) -> None:
+        """Comando con codice custodito, dopo conferma impronta.
+
+        Solo per chiamanti interni che hanno GIÀ verificato una
+        conferma con impronta valida e monouso per questo utente e
+        questa azione (firma Habix Confirm su sfida non scaduta,
+        consumata una sola volta: es. Habix Shortcuts). Il chiamante
+        è responsabile di quella verifica: qui non arriva nessuna
+        prova dell'impronta e il metodo NON è esposto come servizio
+        Home Assistant, così automazioni e API non possono usarlo
+        come bypass del codice.
+
+        Il codice allarme è quello custodito nella configurazione e
+        non lascia mai Home Assistant (mai sul telefono). I permessi
+        arm/disarm dell'utente vengono comunque riverificati da
+        ``async_command`` (con lockout condiviso): un utente senza
+        permesso per l'azione richiesta viene rifiutato anche dopo
+        una conferma impronta valida.
+        """
+        await self.async_command(
+            armed, self.entry.data[CONF_CODE], user_id, partition)
+
     # --- conferma con impronta (Habix Confirm, opzionale) -----------
     # Il codice allarme resta solo in HA: la sfida firmata con
     # l'impronta autorizza il comando, che viene eseguito lato server
@@ -355,9 +379,9 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
         try:
             # Codice custodito in HA, mai sul telefono; permessi e
             # codice riverificati da async_command.
-            await self.async_command(
-                pending["armed"], self.entry.data[CONF_CODE],
-                pending["user_id"], pending["partition"])
+            await self.async_confirmed_command(
+                pending["armed"], pending["user_id"],
+                pending["partition"])
         except HomeAssistantError as err:
             pending["state"] = "error"
             pending["error"] = str(err)

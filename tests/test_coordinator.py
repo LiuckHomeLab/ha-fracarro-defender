@@ -343,6 +343,27 @@ async def main():
     assert (await coord.async_fingerprint_result(
         "d", started["ref"]))["state"] == "denied"
 
+    # async_confirmed_command (Habix Shortcuts): codice custodito in
+    # HA dopo conferma impronta già verificata dal chiamante, ma
+    # permessi arm/disarm riverificati: niente bypass per chi non ha
+    # il permesso dell'azione, niente utente = niente comando.
+    coord = make_coordinator(opts)
+    await coord.async_confirmed_command(False, "d", partition=2)
+    await coord.async_confirmed_command(True, "a", partition=1)
+    assert coord.client.calls == [("command", False, 2),
+                                  ("command", True, 1)], coord.client.calls
+    await expect_error(coord.async_confirmed_command(True, "d"),
+                       "non autorizzato")
+    await expect_error(coord.async_confirmed_command(False, "a"),
+                       "non autorizzato")
+    await expect_error(coord.async_confirmed_command(False, None),
+                       "non autorizzato")
+    await expect_error(
+        coord.async_confirmed_command(False, "d", partition=99),
+        "non nota")
+    assert coord.client.calls == [("command", False, 2),
+                                  ("command", True, 1)], coord.client.calls
+
 
 asyncio.run(main())
 print("coordinator permissions/lockout/events ok")
