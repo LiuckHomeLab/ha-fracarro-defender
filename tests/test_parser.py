@@ -1,10 +1,10 @@
-import sys, pathlib, types
+import asyncio, sys, pathlib, types
 sys.path.insert(0, str(pathlib.Path(__file__).parents[1]/"custom_components"))
 sys.modules.setdefault("aiohttp", types.ModuleType("aiohttp"))
 pkg=types.ModuleType("fracarro_defender")
 pkg.__path__=[str(pathlib.Path(__file__).parents[1]/"custom_components/fracarro_defender")]
 sys.modules["fracarro_defender"]=pkg
-from fracarro_defender.api import PanelState, Partition, crypt, merge_partial_state, parse_state
+from fracarro_defender.api import DefenderClient, PanelState, Partition, crypt, merge_partial_state, parse_state
 from fracarro_defender.const import is_authorized
 
 # Formato XML locale reale (app iDefender): campi cifrati con
@@ -97,6 +97,62 @@ ambiguous = PanelState(panel_section_seen=True, panel_on=None,
 merged = merge_partial_state(ambiguous, last)
 assert merged.panel_known and merged.panel_on is False
 assert merged.partitions[0].armed is False and merged.faults["tamper"]
+assert merged.panel_state_stale
 # EXIT TIME e uno stato noto anche senza partizioni gia inserite.
 assert PanelState(panel_section_seen=True, exit_time=True).panel_known
 print("ambiguous poll ok")
+
+# Regressione 30/12/2026: disarmo reale da shortcut, HA restava armato.
+# AREA arrivata senza PARTITION = disinserito noto anche se ON/OFF
+# cifrato non si decodifica; non va fuso col precedente "armato".
+xml_area_off_unreadable = f"""<root><PANEL_STATUS><TIME>{time}</TIME><AREA>
+<PANEL_STATUS>{enc('???')}</PANEL_STATUS></AREA></PANEL_STATUS></root>"""
+s = parse_state(xml_area_off_unreadable, auth)
+assert s.panel_area_seen and s.panel_on is None and s.panel_known, s
+assert not s.armed and not s.partitions
+last_armed = PanelState(panel_section_seen=True, panel_area_seen=True,
+                        panel_on=True,
+                        partitions=[Partition(1, "Casa", armed=True),
+                                    Partition(2, "Garage", armed=True)])
+merged = merge_partial_state(s, last_armed)
+assert merged.panel_known and not merged.armed and not merged.partitions
+assert not merged.panel_state_stale
+# OFF esplicito vince su PARTITION elencate (partizioni configurate).
+xml_off_with_parts = f"""<root><PANEL_STATUS><TIME>{time}</TIME><AREA>
+<PANEL_STATUS>{enc('OFF')}</PANEL_STATUS>
+<PARTITION><NUMBER>1</NUMBER></PARTITION>
+<PARTITION><NUMBER>2</NUMBER></PARTITION>
+</AREA></PANEL_STATUS></root>"""
+s = parse_state(xml_off_with_parts, auth)
+assert s.panel_on is False and not s.armed and not s.partially_armed, s
+assert [p.armed for p in s.partitions] == [False, False]
+print("disarm regression ok")
+
+# Tre poll centrali ambigui consecutivi: prima conserva l'ultimo noto,
+# poi unknown onesto invece di "armato" congelato; OFF fresco chiude.
+async def _ambiguous_sequence():
+    client = DefenderClient(None, "host", 50080, "code")
+    client._session_id = "session"
+    client.info = {"_partitions": "1:Casa|2:Garage"}
+    client._last_state = PanelState(
+        panel_section_seen=True, panel_area_seen=True, panel_on=True,
+        partitions=[Partition(1, "Casa", armed=True),
+                    Partition(2, "Garage", armed=True)])
+    responses = [xml_partial, xml_partial, xml_partial, xml_off]
+    async def fake_get(api, params):
+        return responses.pop(0)
+    client._get = fake_get
+    states = []
+    for _ in range(4):
+        client.prefer_panel_state()
+        states.append(await client.async_get_state())
+    return states
+
+seq = asyncio.run(_ambiguous_sequence())
+assert seq[0].armed and seq[0].panel_state_stale
+assert seq[1].armed and seq[1].panel_state_stale
+assert not seq[2].panel_known and seq[2].panel_state_stale
+assert [p.armed for p in seq[2].partitions] == [False, False]
+assert seq[3].panel_known and not seq[3].armed
+assert not seq[3].panel_state_stale
+print("ambiguous client ok")

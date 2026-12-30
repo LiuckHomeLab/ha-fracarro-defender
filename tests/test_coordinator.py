@@ -136,6 +136,8 @@ class FakeClient:
     def __init__(self):
         self.calls = []
         self.memory_error = False
+        self.memory_events = None
+        self.invalidated = 0
 
     async def async_command(self, armed, partition=None):
         self.calls.append(("command", armed, partition))
@@ -146,8 +148,13 @@ class FakeClient:
     async def async_get_memory_events(self, count=60, known_names=None):
         if self.memory_error:
             raise DefenderError("non supportato")
+        if self.memory_events is not None:
+            return self.memory_events
         return [{"timestamp": "2026-12-18T09:20:00", "label": "Allarme linea",
                  "source": "panel", "number": 1}]
+
+    def invalidate_session(self):
+        self.invalidated += 1
 
     def prefer_panel_state(self):
         pass
@@ -233,6 +240,25 @@ async def main():
     await coord._async_fetch_panel_events()
     assert coord.panel_events_error == "non supportato"
     assert coord.events[0]["label"] == "osservato"
+    # Regressione telecomando fisico 26-30/12/2026: memoria eventi con
+    # disinserimento totale recente ma stato letto ancora armato ->
+    # nuova sessione MOD-LAN e rilettura, una sola volta per evento.
+    coord = make_coordinator(opts)
+    coord.data = types.SimpleNamespace(
+        partitions=[], lines=[], outputs=[], armed=True,
+        partially_armed=False, panel_known=True)
+    refreshes = []
+    async def fake_refresh():
+        refreshes.append(True)
+    coord.async_refresh = fake_refresh
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    coord.client.memory_events = [{
+        "timestamp": now, "label": "Disinserimento totale",
+        "code": "EVP_DISINSERITE", "source": "panel", "number": 1}]
+    await coord._async_fetch_panel_events()
+    assert coord.client.invalidated == 1 and refreshes == [True]
+    await coord._async_fetch_panel_events()
+    assert coord.client.invalidated == 1 and refreshes == [True]
     # Store: caricamento sanificato e cap applicato.
     Store.saved = {"events": [
         {"timestamp": "2026-12-18T08:00:00+00:00", "label": "ok",

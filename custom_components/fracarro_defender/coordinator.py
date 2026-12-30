@@ -53,6 +53,7 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
         self.panel_events_fetched_at: str | None = None
         self._panel_events_due = 0.0
         self._panel_events_task: asyncio.Task | None = None
+        self._reconnect_event_key: str | None = None
         self._store = Store(hass, STORE_VERSION,
                             f"{DOMAIN}.{entry.entry_id}.events")
         self.client = DefenderClient(
@@ -127,6 +128,51 @@ class DefenderCoordinator(DataUpdateCoordinator[PanelState]):
         self.panel_events_fetched_at = dt_util.now().isoformat(
             timespec="seconds")
         self.async_update_listeners()
+        await self._async_reconnect_on_event_mismatch()
+
+    async def _async_reconnect_on_event_mismatch(self) -> None:
+        """Memoria eventi e stato letto in disaccordo: nuova sessione.
+
+        Regressione 26-30/12/2026: inserimenti/disinserimenti da
+        telecomando fisico (MOD-WL16) registrati in memoria eventi,
+        ma s_get_all continuava a servire lo stato del 26/12. Se
+        l'ultimo inserimento/disinserimento totale recente contraddice
+        lo stato corrente, invalida la sessione MOD-LAN e rilegge
+        subito con priorità centrale. Una sola volta per evento.
+        """
+        data = self.data
+        if data is None or not getattr(data, "panel_known", False):
+            return
+        for event in self.panel_events:
+            label = str(event.get("label") or "")
+            if label.startswith("Disinserimento totale"):
+                event_armed = False
+            elif label.startswith("Inserimento totale"):
+                event_armed = True
+            else:
+                continue
+            timestamp = dt_util.parse_datetime(
+                str(event.get("timestamp") or ""))
+            if timestamp is None:
+                return
+            age = (dt_util.now() - timestamp).total_seconds()
+            if age < -120 or age > 900:
+                return
+            current_armed = bool(data.armed or data.partially_armed)
+            if event_armed == current_armed:
+                return
+            key = f"{event.get('timestamp')}|{event.get('code')}"
+            if key == self._reconnect_event_key:
+                return
+            self._reconnect_event_key = key
+            _LOGGER.warning(
+                "Stato allarme in disaccordo con la memoria eventi "
+                "(%s, stato letto armato=%s): nuova sessione MOD-LAN",
+                label, current_armed)
+            self.client.invalidate_session()
+            self.client.prefer_panel_state()
+            await self.async_refresh()
+            return
 
     def _known_names(self) -> dict:
         """Nomi reali correnti per mappare i nomi evento "????"."""

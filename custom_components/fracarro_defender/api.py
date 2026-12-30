@@ -137,6 +137,8 @@ class PanelState:
     entry_time: bool = False
     exit_time: bool = False
     panel_section_seen: bool = False
+    panel_area_seen: bool = False
+    panel_state_stale: bool = False
     line_section_seen: bool = False
     output_section_seen: bool = False
 
@@ -152,19 +154,31 @@ class PanelState:
         centrale è arrivata e dice ON/OFF, oppure elenca partizioni
         inserite.
         """
+        # AREA è la sezione vera: se è arrivata, l'assenza di PARTITION
+        # significa partizioni disinserite (presenza = inserita), anche
+        # se il campo ON/OFF cifrato non si è lasciato decodificare.
+        # Senza AREA, invece, una sezione riassuntiva/ambigua non basta.
         return self.panel_section_seen and (
             self.panel_on is not None
+            or self.panel_area_seen
             or any(p.armed for p in self.partitions)
             or self.alarm_condition or self.entry_time or self.exit_time)
 
     @property
     def armed(self) -> bool:
+        # OFF esplicito vince su eventuali PARTITION elencate: alcune
+        # risposte possono elencare le partizioni configurate anche a
+        # impianto disinserito, e la sola presenza non deve riarmarlo.
+        if self.panel_on is False:
+            return False
         if self.partitions:
             return all(p.armed for p in self.partitions)
         return self.panel_on is True
 
     @property
     def partially_armed(self) -> bool:
+        if self.panel_on is False:
+            return False
         return any(p.armed for p in self.partitions) and not self.armed
 
     @property
@@ -194,6 +208,11 @@ def merge_partial_state(state: PanelState, last: PanelState | None) -> PanelStat
         state.exit_time = last.exit_time
         state.faults = {**last.faults, **{k: True for k, v in new_faults.items() if v}}
         state.panel_section_seen = True
+        state.panel_area_seen = last.panel_area_seen
+        # Stato centrale ripreso dall'ultimo poll noto, non letto ora:
+        # non deve diventare il nuovo "ultimo noto" né restare armato
+        # per sempre se la centrale smette di dare uno stato leggibile.
+        state.panel_state_stale = True
     if not state.line_section_seen:
         state.lines = list(last.lines)
     if not state.output_section_seen:
@@ -334,6 +353,14 @@ def _apply_status_text(state: PanelState, val: str) -> None:
         state.faults["overload"] = True
 
 
+def _normalize_panel_off(state: PanelState) -> PanelState:
+    """OFF esplicito: nessuna partizione può risultare inserita."""
+    if state.panel_on is False:
+        for part in state.partitions:
+            part.armed = False
+    return state
+
+
 def parse_state(text: str, auth_key: str | bytes = "") -> PanelState:
     """Parse XML locale reale / JSON cloud di s_get_all.
 
@@ -350,7 +377,7 @@ def parse_state(text: str, auth_key: str | bytes = "") -> PanelState:
     if text.startswith("{") or text.startswith("["):
         data = json.loads(text)
         _parse_json(data, state)
-        return state
+        return _normalize_panel_off(state)
     root = ET.fromstring(text)
 
     # Metadati eventuali.
@@ -371,6 +398,7 @@ def parse_state(text: str, auth_key: str | bytes = "") -> PanelState:
         area = next((c for c in panel_section.iter()
                      if c is not panel_section and c.tag.upper() == "AREA"), None)
         if area is not None:
+            state.panel_area_seen = True
             status_el = next((c for c in area.iter()
                               if c is not area and c.tag.upper() == "PANEL_STATUS"), None)
             if status_el is not None and status_el.text:
@@ -479,7 +507,7 @@ def parse_state(text: str, auth_key: str | bytes = "") -> PanelState:
                 state.lines.append(Line(num, name, "OPEN" in st, "EXCLUDED" in st,
                                         "ARMED" in st and "UNARMED" not in st,
                                         "BYPASS" in st, "ALARM" in st))
-    return state
+    return _normalize_panel_off(state)
 
 
 def _parse_json(data: Any, state: PanelState) -> None:
@@ -559,6 +587,7 @@ class DefenderClient:
         self.info: dict[str, str] = {}
         self._last_state: PanelState | None = None
         self._priority_idx = 0
+        self._ambiguous_panel_polls = 0
 
     async def _get(self, api: str, params: dict[str, str]) -> str:
         params = {**params, "mlweb_data": mlweb_data()}
@@ -601,6 +630,16 @@ class DefenderClient:
             self.info["_partitions"] = "|".join(parts)
         return values
 
+    def invalidate_session(self) -> None:
+        """Forza un nuovo s_connect al prossimo poll.
+
+        Dopo comandi da telecomando fisico (MOD-WL16) la sessione
+        MOD-LAN può continuare a servire uno stato centrale vecchio
+        mentre la memoria eventi è aggiornata: una sessione nuova
+        rilegge lo stato reale senza riavviare Home Assistant.
+        """
+        self._session_id = None
+
     def prefer_line_state(self) -> None:
         """Il prossimo s_get_all chiede con priorita lo stato linee
         (dopo un'esclusione/inclusione linea)."""
@@ -625,7 +664,7 @@ class DefenderClient:
         # così le entità restano non disponibili invece di mentire.
         for attempt in range(4):
             state = await self._async_fetch_state()
-            if state.panel_known:
+            if state.panel_known and not state.panel_state_stale:
                 self._last_state = state
             if self._last_state is not None:
                 return state
@@ -651,15 +690,33 @@ class DefenderClient:
             "getall_pty": priority,
         })
         state = parse_state(text, auth_key)
+        if state.panel_known:
+            self._ambiguous_panel_polls = 0
+        elif priority == "O_STATO_CENTRALE":
+            # Solo i poll con priorità centrale contano: linee/uscite
+            # possono omettere legittimamente la sezione centrale.
+            self._ambiguous_panel_polls += 1
         # Poll parziali/ambigui: conserva l'ultimo stato centrale noto.
         state = merge_partial_state(state, self._last_state)
+        if state.panel_state_stale and self._ambiguous_panel_polls >= 3:
+            # Tre letture centrali consecutive senza stato leggibile:
+            # meglio unknown onesto che un "armato" congelato per
+            # sempre dopo un disarmo reale (regressione 30/12/2026).
+            state.partitions = []
+            state.raw_status = ""
+            state.panel_on = None
+            state.panel_area_seen = False
+            state.alarm_condition = False
+            state.entry_time = False
+            state.exit_time = False
         state.panel_type = state.panel_type or self.info.get("PANEL_TYPE", "")
         state.panel_version = state.panel_version or self.info.get("PANEL_VERSION", "")
         state.modlan_version = state.modlan_version or self.info.get("MOD_LAN_VERSION", "")
         if self.info.get("_partitions"):
             # s_get_all elenca solo le partizioni inserite: completa con le
             # note da s_connect marcando le assenti come disinserite.
-            armed = {part.number: part for part in state.partitions}
+            armed = {part.number: part for part in state.partitions
+                     if part.armed}
             merged = []
             for item in self.info["_partitions"].split("|"):
                 num_text, _, name = item.partition(":")
